@@ -42,6 +42,9 @@ author:
 
 
 normative:
+  RFC4086:
+  RFC7515:
+  RFC7518:
   FIPS-203:
     target: https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf
     title: "Module-Lattice-Based Key-Encapsulation Mechanism Standard"
@@ -88,6 +91,10 @@ normative:
 
 
 informative:
+  RFC7800:
+  RFC8747:
+  RFC9449:
+  RFC9810:
   I-D.ietf-acme-profiles:
   I-D.ietf-cose-cbor-encoded-cert:
   I-D.ietf-acme-device-attest:
@@ -97,9 +104,9 @@ informative:
 
 --- abstract
 
-The Automated Certificate Management Environment (ACME) protocol {{!RFC8555}} requires a PKCS#10 Certificate Signing Request (CSR) at the finalization stage. This document defines an optional extension that allows a client to prove possession of a private key directly, without constructing a CSR. The extension is motivated by use cases where the CSR-based flow is problematic: KEM-only keys that cannot generate self-signatures, resource-constrained devices that benefit from reduced encoding overhead, and issuance models where the certificate is constructed from order and profile data (e.g., via the ACME Profiles extension {{I-D.ietf-acme-profiles}}) rather than a client-generated CSR. This is particularly relevant when combined with compact encodings such as C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}.
+The Automated Certificate Management Environment (ACME) protocol {{!RFC8555}} requires a PKCS#10 Certificate Signing Request (CSR) at the finalization stage. This document defines an optional extension that allows a client to prove possession of a private key directly, without constructing a CSR. The extension is motivated by use cases where the CSR-based flow is problematic: KEM-only keys that cannot generate self-signatures, resource-constrained devices that benefit from reduced encoding overhead, and issuance models where the certificate is constructed from order and profile data (e.g., via the ACME Profiles extension {{I-D.ietf-acme-profiles}}) rather than a client-generated CSR.
 
-In the "newOrder" request, the client declares the public key via a `popKey` field and includes a `pop` identifier whose value is the empty string. The server creates a dedicated `pop` authorization containing a single `pop-01` challenge, processed using the same state machine as any other ACME authorization. When all authorizations (including the `pop` authorization) are valid, the ACME server issues a certificate using the validated public key and the authorized identifiers, eliminating the need for a CSR at finalization. The extension is additive and strictly optional: clients that do not use it, and servers that do not support it, continue to use the standard CSR-based flow defined in {{!RFC8555}} without any changes.
+In the "newOrder" request, the client declares the public key by including an `spki` identifier type, where the identifier's value is the Base64URL-encoded canonical SubjectPublicKeyInfo. The server creates a dedicated authorization for this `spki` identifier containing a `pop-01` challenge. The client responds with a proof binding the key to the exact raw bytes of the `newOrder` request (`newOrderHash`). This binding prevents a malicious proxy from swapping certificate requests between orders, ensuring the Proof-of-Possession is bound to the specific order context. Once all authorizations are valid, the client may finalize the order (or the server may auto-finalize, if it advertises this capability). The extension is additive and strictly optional: clients and servers that do not support it continue to use the standard CSR-based flow.
 
 --- middle
 
@@ -109,251 +116,185 @@ In the "newOrder" request, the client declares the public key via a `popKey` fie
 
 In the current ACME flow {{!RFC8555}}, the applicant submits a PKCS#10 {{?RFC2986}} CSR at the finalization stage. The CSR carries both the certificate public key and a self-signature over the CSR contents. For a signature-capable key, verification of that self-signature demonstrates possession of the corresponding private key. A KEM-only key cannot create such a signature.
 
-**The core principle underlying this extension is that the order is the authoritative source of the client-declared certificate parameters.** All information that the client contributes to the certificate, identifiers and public key alike, is declared in the order. The remaining certificate fields (subject, validity period, key usage, etc.) are determined by CA policy and any applicable certificate profile; optional extensions such as {{I-D.ietf-acme-profiles}} enable the client to select a profile that governs these fields.
+**The core principle underlying this extension is that the order is the authoritative source of client-declared certificate parameters.** All information that the client contributes to the certificate, identifiers and public key alike, is declared in the order. The remaining certificate fields (subject, validity period, key usage, etc.) are determined by CA policy and any applicable certificate profile.
 
-This principle is embodied as an **optional** extension to ACME. The existing CSR-based flow remains fully supported and unchanged; clients and servers that do not need CSR-less issuance simply ignore the extension. The extension is optional on purpose: protocol evolution should be additive, not disruptive.
+This principle is embodied as an **optional** extension to ACME. The existing CSR-based flow remains fully supported and unchanged; clients and servers that do not need CSR-less issuance simply ignore the extension. It addresses several distinct challenges in current ACME deployments:
 
-The principle addresses several distinct challenges in current ACME deployments:
-
-- **KEM-only keys.**  Key-encapsulation mechanisms (such as ML-KEM {{FIPS-203}}) cannot produce digital signatures, making CSR self-signatures impossible. The `pop-01` challenge provides a direct ACME proof for such keys without assuming signature capability.
-- **Resource-constrained devices.**  Constructing a valid PKCS#10 CSR requires additional ASN.1 structures and signing logic. Avoiding this work can reduce code complexity for constrained clients, while still carrying the certificate public key as a DER-encoded SubjectPublicKeyInfo.
-- **Compact certificate encodings.**  C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}} provide a compact CBOR encoding for constrained environments. The CSR-less flow complements C509 by removing the client-side ASN.1/DER encoding step from the certificate request process. This is particularly relevant for C509 certificate type 2 (native CBOR-signed certificates), where the C509 certification request does not include a self-signature mechanism for proof of possession; the `pop` authorization supplies the necessary proof.
-
-This extension is an additive complement to the CSR-based flow, not a replacement; deployments that rely on CSR for integration with HSMs, enterprise CA workflows, or legacy clients continue to operate unchanged. The `pop-01` challenge exists because the order-centric principle offers a cleaner architecture for emerging use cases and because post-quantum cryptography introduces key types incompatible with the CSR self-signature mechanism. This does not imply that CSR or PKCS#10 is flawed; both remain in widespread use.
+- **KEM-only keys:** Key-encapsulation mechanisms (such as ML-KEM {{FIPS-203}}) cannot produce digital signatures. The `pop-01` challenge provides a direct ACME proof for such keys.
+- **Resource-constrained devices:** Constructing a valid PKCS#10 CSR requires additional ASN.1 structures and signing logic. Avoiding this work can reduce code complexity for constrained clients, while still carrying the certificate public key as a DER-encoded SubjectPublicKeyInfo.
+- **Compact certificate encodings:** C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}} provide a compact CBOR encoding. The CSR-less flow complements C509 by removing the client-side ASN.1/DER encoding step from the certificate request process.
 
 ## Scope {#scope}
 
 This document defines:
 
-- A new field `popKey` in the "newOrder" request, through which the client declares the public key to be certified.
+- A new **`spki` identifier type**. Its value is the Base64URL encoding (without padding) of the canonical DER-encoded SubjectPublicKeyInfo (SPKI) defined in {{!RFC5280}}. The public key itself is the identifier.
+- A new **`pop-01` challenge type** that is placed exclusively in the authorization for the `spki` identifier. The challenge contains either a popNonce (for signature keys) or a challenge_ciphertext (for KEM keys).
+- Two proof-of-possession modes within the pop-01 challenge: one for signature keys and the other for KEM keys.
+- A mechanism to bind the PoP proof to the raw bytes of the `newOrder` request (`newOrderHash`) to prevent client-side MITM attacks.
+- A finalization stage that accepts an empty JSON object when **all authorizations** are valid.
+- An optional `autofinalize` capability to streamline the state machine.
 
-- A new **`pop` identifier type** in the ACME Identifier Types registry, whose value is the empty string, used to request a dedicated proof-of-possession authorization.
-
-- A new **`pop-01` challenge type** that is placed exclusively in the `pop` authorization. The challenge contains either a `popNonce` (for signature keys) or a `challenge_ciphertext` (for KEM keys).
-
-- Two proof-of-possession modes within the `pop-01` challenge: one for signature keys and the other for KEM keys.
-
-- A finalization stage that accepts an empty JSON object when **all authorizations** (including the `pop` authorization) are valid.
-
-The `pop` authorization is the sole container for the proof-of-possession challenge. The `pop` identifier is a protocol-level marker, not a certificate identifier; it is not encoded in the issued certificate. Its empty value carries neither the public key nor a hash of that key. Its sole purpose is to trigger the creation of a dedicated `pop` authorization.
-
-This document does not define proof constructions for DH-based KEMs (DHKEM), including those derived from ECDH; such constructions require a separate extension.
-
-Identifier-control validation (for DNS names, email addresses, etc.) continues to be performed by existing ACME challenge types (dns-01, http-01, tls-alpn-01, email-reply-00, etc.); the `pop-01` challenge solely proves private key possession. **This extension does not modify, overload, or replace any existing challenge type.**
-
-This document does not define integration details for specific certificate encodings such as C509, nor a complete C509 automation solution; C509 appears here as an illustrative use case of the CSR-less flow. Complementary mechanisms for device identity and authorization, such as `device-attest-01` {{I-D.ietf-acme-device-attest}} or other identifier validation methods, may be needed depending on the deployment scenario.
-
-This document defines the `popKey` field as a DER-encoded SubjectPublicKeyInfo {{!RFC5280}}. The mapping of this public key representation to non-DER certificate encodings (such as C509 {{I-D.ietf-cose-cbor-encoded-cert}}) is defined by the respective certificate encoding specifications, not by this document.
-
+The `spki` identifier is a protocol-level marker; it is not a certificate identifier and is not encoded in the issued certificate. It does not represent a resource to be bound to the issued certificate. Its sole purpose is to trigger the creation of a dedicated `spki` authorization. Identifier-control validation (for DNS names, email addresses, etc.) continues to be performed by existing ACME challenge types. The `pop-01` challenge solely proves private key possession. **This extension does not modify or replace any existing challenge type.**
 
 ## Relationship to Other ACME Extensions {#relationship-to-other-acme-extensions}
 
-This extension is part of a broader evolution of the ACME protocol toward a model where **the order is the authoritative source of client-declared certificate parameters.** Several ongoing and completed ACME working group efforts share and complement this design principle:
+This extension is part of a broader evolution of the ACME protocol toward a model where **the order is the authoritative source of client-declared certificate parameters**:
 
-- **Certificate Profiles (draft-ietf-acme-profiles).** Profiles lets a client specify a certificate profile in `newOrder`, so the server constructs the certificate from a predefined profile rather than from the client CSR. The `pop` authorization composes with Profiles: an order may carry both a `profile` and a `pop` identifier, with the CA using the validated `popKey` as the certificate public key under the requested profile.
-- **Device Attestation (draft-ietf-acme-device-attest).** Device attestation establishes a device's identity and trusted state; the `pop` authorization proves possession of the certificate key. When CA policy requires both, they are separate authorizations, and both must be `valid` before the order becomes `ready`.
-- **Remote Attestation (draft-ietf-acme-rats).** The RATS work provides precedent for an auxiliary identifier type that does not appear in the issued certificate but requests a dedicated authorization. This document follows that pattern with stricter rules for `pop`: exactly one such identifier, an empty value, and mandatory pairing with `popKey`. Section 3.5 specifies the composition rules for `pop` with RATS identifiers.
-- **Short-Term, Automatically Renewed (STAR) Certificates ({{!RFC8739}}).** STAR issues short-lived certificates that the CA renews automatically, reissuing from the bootstrap CSR without new CSRs for subsequent renewals. The `pop` authorization extends this by also removing the bootstrap CSR, enabling a fully CSR-less flow for both initial issuance and STAR renewals.
-- **Renewal Information (ARI, {{?RFC9773}}).** ARI lets the server suggest renewal timing, shifting scheduling from client-side heuristics to server-side policy. This complements the `pop` authorization's goal of making the order the authoritative source of client-declared certificate parameters by also making the CA the authoritative source of renewal policy.
-
-This extension is designed to be used orthogonally with all of the above. The `pop` authorization provides a unified proof-of-possession mechanism that can be combined with Profiles (for certificate content), Device Attestation or RATS (for device trust), and STAR or ARI (for lifecycle management), without requiring changes to any of those extensions.
-
-When combined with C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}, the `pop` authorization and device attestation {{I-D.ietf-acme-device-attest}} form a complementary IoT certificate automation stack: device attestation establishes identity and trusted state, the `pop` authorization proves possession of the certificate private key, and C509 provides compact CBOR encoding for constrained delivery. This combination is illustrative, not exhaustive; deployments may use other identifier validation mechanisms as appropriate. Section 10.3 provides a complete example of this three-layer stack.
-
-The normative composition rules for combining the `pop` authorization with these extensions are specified in Section 3.5.
-
+- **Certificate Profiles (draft-ietf-acme-profiles):** Profiles lets a client specify a certificate profile in `newOrder`. The `spki` authorization composes with Profiles: an order may carry both a `profile` and an `spki` identifier, with the CA using the validated public key as the certificate public key under the requested profile.
+- **Device Attestation (draft-ietf-acme-device-attest):** Device attestation establishes a device's identity and trusted state; the `spki` authorization proves possession of the certificate key. When CA policy requires both, they are separate authorizations, and both must be `valid` before the order becomes `ready`.
+- **Short-Term, Automatically Renewed (STAR) Certificates ({{!RFC8739}}):** STAR issues short-lived certificates that the CA renews automatically. The `spki` authorization extends this by also removing the bootstrap CSR, enabling a fully CSR-less flow.
+- **Renewal Information (ARI, {{?RFC9773}}):** ARI lets the server suggest renewal timing, complementing the `spki` authorization's goal.
 
 ## Protocol Overview {#protocol-overview}
 
-The following diagram provides a high-level overview of the `pop-01` protocol interaction:
+The following diagram provides a high-level overview of the `pop-01` protocol interaction, incorporating the order hash binding and autofinalize mechanisms:
 
 ~~~
-CLIENT                                      SERVER
-   |                                          |
-   |--- (0) GET /directory ------------------>|
-   |<-- meta.popSupported = true -------------|
-   |                                          |
-   |--- (1) POST /newOrder ------------------>|
-   |    identifiers = [dns, pop] + popKey     |
-   |                                          | accept and record popKey
-   |                                          | (see Section 3.2 for full
-   |                                          |  validation details)
-   |                                          | create DNS authorization
-   |                                          | create pop authorization
-   |                                          |   (with pop-01)
-   |<-- (2) order: pending -------------------|
-   |    identifiers = [dns, pop]              |
-   |    authorizations = [dns, pop]           |
-   |                                          |
-   |--- POST-as-GET /authz/dns -------------->|
-   |<-- dns-01 challenge ---------------------|
-   |--- POST-as-GET /authz/pop -------------->|
-   |<-- pop-01 challenge ---------------------|
-   |                                          |
-   |--- (3a) complete dns-01 ---------------->|
-   |<-- updated dns-01 challenge -------------|
-   |--- (3b) POST pop-01 challenge URL ------>|
-   |    decoded payload = {"proof":"..."}     |
-   |                                          | transition to processing
-   |                                          | perform cryptographic validation
-   |<-- (3b) updated pop-01 challenge --------|
-   |    (status: processing -> valid/invalid) |
-   |                                          |
-   |--- (3c) POST-as-GET order URL ---------->|
-   |<-- order: ready -------------------------|
-   |--- (4) finalize; empty object ---------->|
-   |<-- (5) order: processing or valid -------|
-   |--- (6) POST-as-GET order URL ----------->|
-   |<-- order: valid; certificate URL --------|
-   |--- (7) POST-as-GET certificate URL ----->|
-   |<-- certificate chain --------------------|
+CLIENT                                            SERVER
+|                                                    |
+|--- (0) GET /directory ---------------------------->|
+|<-- meta.popSupported = true -----------------------|
+|                                                    |
+|--- (1) POST /newOrder ---------------------------->|
+| { identifiers: [                                   |
+|     {"type": "dns", "value": "example.com"},       |
+|     {"type": "spki", "value": "<base64url(SPKI)>"} |
+|   ] }                                              |
+| // Server MUST cache raw payload bytes             |
+|                                                    |
+|<-- (2) order: pending -----------------------------|
+|    authorizations = [authz/dns, authz/spki]        |
+|                                                    |
+|--- POST-as-GET /authz/spki ----------------------->|
+|<-- pop-01 challenge: token plus                    |
+|    popNonce (sig) or challenge_ciphertext (KEM)    |
+|                                                    |
+|--- (3a) complete dns-01 -------------------------->|
+|<-- updated dns-01 (valid) -------------------------|
+|                                                    |
+|--- (3b) POST pop-01 challenge URL ---------------->|
+|    payload = {                                     |
+|      "proof": "...",                               |
+|      "newOrderHash": "<sha256(raw_newOrder)>"      |
+|    }                                               |
+| // Server computes hash on cached bytes,           |
+| // Verify proof signature&hash.                    |
+|                                                    |
+|<-- updated pop-01 challenge (valid) ---------------|
+|                                                    |
+|--- (4) POST-as-GET /order/xyz -------------------->|
+| // If (ALL authzs == valid AND popVerified)        |
+| // IF Autofinalize = true: state = processing      |
+| // ELSE: state = ready                             |
+|<-- order state response ---------------------------|
+|                                                    |
++------------------[ CLIENT LOGIC ]------------------+
+| if (order.status == "ready") {                     |
+                                                // Legacy Clients
+|    |--- (5a) POST /order/xyz/finalize {} --------->|
+|    |<--  order: processing ------------------------|
+| } else {                                           |
+                                                // Autofinalize
+|  // (5b) order.status is "processing" or "valid")  |
+                                                // Client skips
+| }                                                  |
+|                                                    |
+|--- (6) POST-as-GET /order/xyz (poll) ------------->|
+|<-- order: valid; certificate URL ------------------|
+|                                                    |
+|--- (7) POST-as-GET /cert/xyz --------------------->|
+|<-- certificate chain ------------------------------|
 ~~~
 {: #fig-pk-1 title="High-level overview of the pop-01 protocol interaction"}
 
-After submitting a challenge response, clients MUST poll the challenge URL until it reaches a terminal state (`valid` or `invalid`), observing `processing` if the server validates asynchronously; the server MAY validate synchronously, in which case `processing` may be transient and not observable by the client. POST-as-GET requests are account-key-authenticated JWS POSTs with an empty payload, as specified in {{!RFC8555}}, Section 6.3.
+## Design Philosophy: The `spki` Identifier {#design-philosophy-the-spki-identifier}
 
-## Design Philosophy: The `pop` Authorization {#design-philosophy-the-pop-authorization}
+The `spki` identifier brings the public key into the order's set of identifiers, rather than placing it in a separate field. This yields three properties:
 
-As stated in Section 1.1, the core principle is that the order is the authoritative source of client-declared certificate parameters. The `pop` authorization implements this principle by introducing a dedicated authorization for proof-of-possession, independent of identifier validation.
+1. **Independent Verification:** Proving possession of a private key is logically independent of proving control over an identifier. The `spki` authorization treats PoP as a verification object in its own right.
 
-The design introduces `pop` as a new identifier type that requests a dedicated authorization, rather than attaching a challenge to existing certificate-identifier authorizations. The reasons, and the alternatives considered, are analyzed in Appendix A. The main points:
+2. **Key Fixed at Order Creation:** The key is fixed at the time the order is created. There is no field to echo back, and no channel for another key to enter at finalize.
 
-- **PoP is an independent verification.** Proving possession of a private key is logically independent of proving control over an identifier. The `pop` authorization treats PoP as a verification object in its own right.
-- **Orders combine authorizations with AND-semantics.** An ACME order already requires all listed authorizations to be valid; the `pop` authorization is one more item in that list, with no special-case logic.
-- **The `pop` authorization is order-specific.** It is not reused across orders (Section 4.3), maintaining the order-specific binding of the proof.
-
-By completing the PoP proof before the order becomes `ready`, the design removes the CSR as a separate, late-binding parameter channel and makes the order the complete specification of the client-declared certificate parameters at `ready` time; the security analysis is in Section 7.1.
+3. **Order-Specific Binding:** The authorization is specific to a single order. It is not reused across orders (Section 4.3), so the proof is always bound to the order it targets.
 
 ## Updates to {{!RFC8555}} {#updates-to}
 
 This document updates {{!RFC8555}} in the following respects:
 
-1. **Finalize Payload (Section 6.1):** {{!RFC8555}}, Section 7.4 requires the finalize request payload to contain a `csr` field. This document allows an empty JSON object (`{}`) as the finalize payload when the order contains an accepted `popKey` and `pop` identifier pair, enabling CSR-less certificate issuance.
+1. **Finalize Payload (Section 6.1)**: Allows an empty JSON object (`{}`) as the finalize payload when the order contains an accepted `spki` identifier, enabling CSR-less issuance.
 
-2. **Authorization Reuse (Section 4.3):** {{!RFC8555}}, Section 7.1.3 describes cases where authorizations may be reused across orders. This document defines a new `pop` authorization type that MUST NOT be reused across orders, maintaining the order-specific binding of the proof-of-possession.
+2. **Authorization Reuse (Section 4.3)**: Defines a new `spki` authorization type that MUST NOT be reused across orders.
 
-3. **Identifier Semantics (Sections 3.1, 4.1):** {{!RFC8555}}, Section 7.1.3 assumes that all identifiers in the order's `identifiers` array are certificate identifiers. This document introduces the `pop` identifier type, which is a protocol-level marker rather than a certificate identifier. It does not represent a resource to be bound to the issued certificate and is not encoded in the certificate.
+3. **Finalize on Processing Orders (Section 6.2)**: If a server performs autofinalize, a finalize request received while the order is `processing` returns the current order object instead of an `orderNotReady` error.
 
-These updates are designed as optional extensions to ACME. The existing CSR-based flow remains fully supported for clients that do not use this extension; the normative changes only apply to orders that explicitly request the CSR-less flow by including a `popKey` and `pop` identifier pair.
+4. **Identifier Semantics (Sections 3.1, 4.1)**: Introduces the `spki` identifier type, which is a protocol-level marker rather than a certificate identifier.
 
 # Conventions and Definitions {#conventions-and-definitions}
 
-The key words "**MUST**", "**MUST NOT**", "**REQUIRED**", "**SHALL**", "**SHALL NOT**", "**SHOULD**", "**SHOULD NOT**", "**RECOMMENDED**", "**NOT RECOMMENDED**", "**MAY**", and "**OPTIONAL**" in this document are to be interpreted as described in BCP 14 {{!RFC2119}} {{!RFC8174}} when, and only when, they appear in all capitals, as shown here.
+The key words "**MUST**", "**MUST NOT**", "**REQUIRED**", "**SHALL**", "**SHALL NOT**", "**SHOULD**", "**SHOULD NOT**", "**RECOMMENDED**", "**NOT RECOMMENDED**", "**MAY**", and "**OPTIONAL**" in this document are to be interpreted as described in BCP 14 {{!RFC2119}} {{!RFC8174}}.
 
-This document uses the following terminology:
+- **`spki` identifier**: An identifier type representing the public key to be certified. Its value is the Base64URL encoding (without padding) of the canonical DER-encoded SPKI. It requests a dedicated proof-of-possession authorization and MUST NOT be encoded in the issued certificate.
+- **Canonical SPKI**: A DER-encoded SubjectPublicKeyInfo conforming to the constraints in Section 3.2.
+- **`spki` authorization**: An ACME Authorization object whose identifier type is `spki`. It contains the `pop-01` challenge.
+- **`pop-01` challenge**: A challenge type that proves possession of the private key corresponding to the public key declared in the `spki` identifier.
+- **`raw_newOrder`**: The exact octet sequence obtained by Base64URL-decoding the JWS `payload` member of the "newOrder" request, before JSON parsing.
+- **`newOrderHash`**: The Base64URL encoding of SHA-256 {{!RFC6234}} of `raw_newOrder`. This encoded value MUST decode to exactly 32 octets.
 
-- **ACME Client:** An ACME client as defined in {{!RFC8555}}. In this document, "client" and "applicant" (the entity holding the private key to be certified) refer to the same entity.
+# Declaring the Public Key: The `spki` Identifier {#declaring-the-public-key-the-spki-identifier}
 
-- **ACME Server:** An ACME server as defined in {{!RFC8555}}, operated by a Certification Authority (CA) or its delegated service.
+## The `spki` Identifier in `newOrder` {#the-spki-identifier-in-neworder}
 
-- **`popKey`:** A field in the "newOrder" request through which the client declares the public key requested for the certificate. Its value is the Base64URL encoding (without padding) of the DER-encoded SubjectPublicKeyInfo (SPKI) defined in {{!RFC5280}}, Section 4.1.2.7. Section 3.2 defines server validation and error handling.
-
-- **`popSupported`:** A field in the Directory metadata indicating that the server supports the `pop` identifier type, the `pop-01` challenge, and the `popKey` field.
-
-- **`pop` identifier:** A protocol-level marker included in the `identifiers` array to request a dedicated proof-of-possession authorization. It is syntactically represented as an identifier type with an empty value, but it is not a certificate identifier. It does not represent a resource to be bound to the issued certificate and MUST NOT appear in the certificate's `subject` or `subjectAltName` extension. Its sole purpose is to trigger the creation of a dedicated `pop` authorization.
-
-- **`pop` authorization:** An ACME Authorization object whose identifier type is `pop` and whose value is the empty string. This authorization corresponds to the `pop` identifier in the order's `identifiers` array, maintaining the one-to-one mapping required by {{!RFC8555}}, Section 7.1.3. Its URL appears in the order's `authorizations` array at the same position as the `pop` identifier.
-
-- **`pop-01` challenge:** A challenge type defined in this document. It proves possession of the private key corresponding to the public key declared in the order's `popKey` field. The challenge object contains either a `popNonce` (for signature keys) or a `challenge_ciphertext` (for KEM keys).
-
-- **Certificate Identifier:** An ACME identifier whose defining specification and the applicable certificate profile determine its representation or binding in the issued certificate. The auxiliary `pop` identifier is not a certificate identifier.
-
-- **PoP Key:** The public key whose possession is being proved, encoded in the `key` field of the `pop-01` challenge object. Its value is byte-identical to the `popKey` provided in the "newOrder" request.
-
-- **Signature key:** An asymmetric key capable of digital signature operations (e.g., ECDSA, Ed25519, RSASSA-PSS, ML-DSA, SLH-DSA).
-
-- **KEM key:** An asymmetric key capable of Key Encapsulation Mechanism operations (e.g., ML-KEM). This document defines the construction for the KEM algorithms specified here; a DHKEM or ECDH construction is outside its scope.
-
-- **Proof of Possession (PoP):** A cryptographic mechanism by which the requester proves possession of the private key corresponding to a declared public key. For signature keys, the PoP is a signature over challenge material; for KEM keys, it is a MAC derived from a shared secret obtained through KEM decapsulation.
-
-- **raw_newOrder:** The exact octet sequence obtained by Base64URL-decoding the JWS `payload` member of the "newOrder" request, before JSON parsing.
-
-- **newOrder_hash:** SHA-256 {{!RFC6234}} (raw_newOrder).
-
-- **Base64URL encoding:** All Base64URL encodings in this document use the unpadded form (base64url-without-padding, per {{!RFC7515}}, Section 2), consistent with ACME {{!RFC8555}} and the JOSE ecosystem. Padding and whitespace are not part of this encoding.
-
-
-# Declaring the Public Key: the `popKey` Field {#declaring-the-public-key-the-popkey-field}
-
-## The `popKey` Field in `newOrder` {#the-popkey-field-in-neworder}
-
-
-The `popKey`/`pop-01` flow enables certificate requests for key types that cannot produce CSR self-signatures, such as KEM keys. Clients using signature-capable keys and able to construct CSRs can instead use the standard flow described in {{!RFC8555}}. Before creating an order, a client can use the `popSupported` field in the Directory metadata (Section 3.4) to discover whether the server supports this flow.
-
-A client that wishes to use the CSR-less flow declares the public key to be certified by including a `popKey` field and exactly one `pop` identifier in the decoded JWS payload of the "newOrder" request:
+A client wishing to use the CSR-less flow declares the public key by including exactly one `spki` identifier in the `identifiers` array of the "newOrder" request, along with at least one certificate identifier:
 
 ~~~
 {
   "identifiers": [
     { "type": "dns", "value": "example.com" },
-    { "type": "pop", "value": "" }
-  ],
-  "popKey": "<base64url(DER-encoded SPKI)>"
+    { "type": "spki", "value": "<base64url(canonical SPKI)>" }
+  ]
 }
 ~~~
 
-As required by {{!RFC8555}}, the client sends these payload octets in an account-key-authenticated JWS with media type `application/jose+json`.
+The payload is carried in an account-key-authenticated JWS {{RFC7515}} with media type `application/jose+json`.
 
-Field description:
+The `spki` value is the Base64URL encoding of the DER SubjectPublicKeyInfo defined in {{!RFC5280}}, Section 4.1.2.7, normalized according to Section 3.2. The value is not a query handle, a hash, or an opaque reference: it is the key itself.
 
-- **popKey** (OPTIONAL): The Base64URL encoding (without padding) of the DER-encoded SubjectPublicKeyInfo (SPKI) defined in {{!RFC5280}}, Section 4.1.2.7 for the public key to be certified.
+The client MUST NOT use `spki` in a `newAuthz` request. This document does not define issuance for an order whose only identifier is `spki`.
 
-The `popKey` field and the `pop` identifier are paired. A client MUST include exactly one `popKey` member and exactly one `pop` identifier, or omit both. When present, the `pop` identifier's `value` MUST be the empty string, and the `identifiers` array MUST also contain at least one certificate identifier. A client MUST NOT use `pop` in a `newAuthz` request. This document does not define issuance for an order whose only identifier is `pop`.
+## Canonical SPKI Encoding {#canonical-spki-encoding}
 
-The `popKey` field is not itself an identifier; it declares the public key requested for the certificate. The `pop` identifier requests a separate proof-of-possession authorization but carries no public key, SPKI hash, or other lookup value. The public key is conveyed only by `popKey` and echoed by the challenge's `key` field.
+Because identifier values are compared byte-for-byte, the encoding for a given key must be unique. The following rules define the canonical form, which the server MUST enforce on input:
 
-## Server Processing of `popKey` {#server-processing-of-popkey}
+*   The value is DER as specified in {{X.690}}, using definite-length encoding, with no trailing octets after the SubjectPublicKeyInfo structure.
+*   The AlgorithmIdentifier carries the parameters required by its algorithm specification and omits those it does not require. For EC keys, `parameters` carries the named curve as an OBJECT IDENTIFIER {{!RFC5480}}; for Ed25519, `parameters` is absent {{!RFC8410}}; for ML-DSA and SLH-DSA, `parameters` is absent {{!RFC9881}} {{!RFC9909}}; for ML-KEM, `parameters` is absent {{!RFC9935}}; for rsaEncryption, `parameters` is NULL {{!RFC3279}}.
+*   EC public key points use the uncompressed form with a 0x04 prefix {{!RFC5480}}. Compressed points are not canonical.
+*   RSA public keys use minimal encoding for the modulus and public exponent, with no extra leading 0x00 octets except the single 0x00 required to keep the INTEGER positive {{X.690}}.
+*   ML-KEM public keys carry the raw encapsulation key octets in the subjectPublicKey BIT STRING, without extra ASN.1 wrapping, with a length matching the declared parameter set {{!RFC9935}}.
+*   No whitespace, padding, or non-Base64URL characters appear in the identifier value.
 
-If neither `popKey` nor a `pop` identifier is present, the server processes the request according to {{!RFC8555}} and other applicable extensions. A server implementing this specification MUST reject the request with `urn:ietf:params:acme:error:malformed` if it contains only one member of the pair, more than one `popKey` member, more than one `pop` identifier, a `pop` identifier whose value is not the empty string, or no certificate identifier. It MUST reject `pop` in a `newAuthz` request with `urn:ietf:params:acme:error:malformed`, because this identifier type is supported only as part of an order and cannot be pre-authorized.
+The server MUST reject a request with `urn:ietf:params:acme:error:badSpki` if it receives a decodable but non-canonical value.
 
-Upon receiving a "newOrder" request with a valid `popKey` and a `pop` identifier in the `identifiers` array, a server that accepts the request:
+## Server Processing of `spki` {#server-processing-of-spki}
 
-1. MUST validate that the `popKey` value decodes to a well-formed SPKI encoded using the Distinguished Encoding Rules (DER) specified in {{X.690}}, and that it contains no non-Base64URL characters or whitespace.
-2. MUST verify that the AlgorithmIdentifier, algorithm-specific public key encoding and length, and key parameters are supported for proof-of-possession and satisfy CA policy. For an ML-KEM `popKey`, the server MUST apply the encapsulation-key type check and the modulus check specified in {{FIPS-203}}, Section 7.2 (ML-KEM.Encaps), to the raw `subjectPublicKey` octets. If either ML-KEM check fails, the server MUST NOT invoke ML-KEM.Encaps and MUST reject the "newOrder" request with `urn:ietf:params:acme:error:badPopKey` without committing any order, authorization, or challenge state.
-3. MUST verify that the public key in `popKey` differs from the account public key of the ACME account placing the order. If the keys are identical, the server MUST reject the request with `urn:ietf:params:acme:error:badPopKey`. Equality is determined by byte-for-byte comparison of canonical DER-encoded SubjectPublicKeyInfo. The server MUST first convert the account public key to its canonical DER SPKI form per {{!RFC5280}} and {{!RFC5480}}, then compare the resulting octets with the decoded `popKey` octets. Canonicalization ensures that different valid encodings of the same cryptographic key are treated as equal. The account key authenticates ACME protocol messages; using it also as the certificate key would conflate two distinct security domains.
-4. MUST reject the "newOrder" request with `urn:ietf:params:acme:error:badPopKey` if any syntax, algorithm, parameter, or account-key validation fails. The problem detail SHOULD identify the incompatibility without exposing sensitive server policy.
-5. MAY reject an otherwise valid request with `urn:ietf:params:acme:error:popKeyRejectedByPolicy` when the account or request is not authorized for CSR-less issuance.
-6. MUST atomically store the accepted `popKey` value and `newOrder_hash` as order data. When the order contains an auto-renewal object, the stored popKey MUST be retained for the duration of the STAR order's active lifetime and MUST be used for all automatic renewals under that order.
-7. MUST retain the client-supplied `pop` identifier in the order's immutable `identifiers` array.
-8. MUST create exactly one `pop` authorization for the `pop` identifier. The server MUST maintain the one-to-one correspondence between the order's `identifiers` array and its `authorizations` array, as defined in {{!RFC8555}}, Section 7.1.3. The `pop` authorization corresponds to the `pop` identifier in the `identifiers` array, and its URL MUST appear in the `authorizations` array at the same position as the `pop` identifier in the `identifiers` array.
-9. MUST place that authorization's URL in the initial order object's immutable `authorizations` array.
-10. MUST create exactly one `pop-01` challenge in that `pop` authorization.
-11. MUST set the challenge's `key` field to exactly equal the accepted `popKey` string.
-12. MUST NOT attach a `pop-01` challenge to any identifier authorization (dns, email, etc.).
+A server implementing this specification MUST reject the request with `urn:ietf:params:acme:error:malformed` if it contains more than one `spki` identifier, the `spki` value is not a syntactically valid Base64URL string, or the order contains no certificate identifier.
 
-The server MAY enforce a maximum length for `popKey` values consistent with its supported algorithm set. Requests exceeding this limit MUST be rejected with `badPopKey`.
+For requests it accepts, the server:
 
-The server MUST verify that the JSON-parsed order is semantically consistent with the `raw_newOrder` octets. If the decoded payload contains duplicate JSON keys, or if JSON parsing would produce a result that is not uniquely determined by the raw octets, the server MUST reject the request with `malformed`. The `raw_newOrder` octets are always authoritative for proof binding purposes.
+- MUST decode the value and verify it is a canonical SubjectPublicKeyInfo per Section 3.2.
+- MUST verify that the AlgorithmIdentifier, algorithm-specific public key encoding and length, and key parameters are supported for proof-of-possession. For ML-KEM keys, the server MUST apply the encapsulation-key type check and modulus check specified in {{FIPS-203}}, Section 7.2.
+- MUST verify that the declared key differs from the account public key. Equality is determined by a byte comparison of the canonical DER SPKI.
+- MUST atomically store the accepted identifier value and `newOrderHash` as order data.
+- MUST create exactly one authorization for the `spki` identifier and MUST place its URL in the order's `authorizations` array.
+- MUST create at least one `pop-01` challenge in that authorization.
+- MUST NOT attach a `pop-01` challenge to any certificate identifier authorization.
+- MUST verify that the parsed order is consistent with the `raw_newOrder`. If the payload contains duplicate JSON keys, the server MUST reject the request with `malformed`.
 
-For an ML-KEM `popKey`, the atomic operation in steps 6-11 is committed only after the Section 5.2 challenge-creation procedure, including ML-KEM.Encaps, completes successfully. A server-side execution error after successful input validation produces `urn:ietf:params:acme:error:serverInternal` and leaves no partially created order, authorization, challenge, or proof state.
+## Authorization Creation and Matching {#authorization-creation-and-matching}
 
+For orders carrying an `spki` identifier, the client MUST use the standard ACME mechanism defined in {{!RFC8555}}, Section 7.1.3, to locate the corresponding authorization: it retrieves each authorization URL and matches the `identifier` object by exact byte equality of its `type` and `value` strings. Clients MUST NOT infer the `spki` authorization based on array position, and servers MAY return authorizations in any order.
 
-## Order Object with `popKey` {#order-object-with-popkey}
-
-After atomically accepting the request and creating the `pop` authorization, the server MUST include the accepted `popKey` value and retain the requested `pop` identifier in the initial order object:
-
-~~~
-{
-  "status": "pending",
-  "expires": "2026-09-30T00:00:00Z",
-  "identifiers": [
-    { "type": "dns", "value": "example.com" },
-    { "type": "pop", "value": "" }
-  ],
-  "authorizations": [
-    "https://acme.example.com/acme/authz/dns-abc123",
-    "https://acme.example.com/acme/authz/pop-def456"
-  ],
-  "popKey": "<base64url(DER-encoded SPKI)>",
-  "finalize": "https://acme.example.com/acme/order/xyz/finalize"
-}
-~~~
-
-The `authorizations` array maintains the same order as the `identifiers` array. The URL at the position corresponding to the `pop` identifier resolves to the `pop` authorization, which contains the sole `pop-01` challenge. This ordering is consistent with {{!RFC8555}}, Section 7.1.3.
-
-The echoed `popKey` JSON string MUST be exactly equal to the value in the "newOrder" request. The order's `identifiers` array MUST contain the requested `{ "type": "pop", "value": "" }` object, and the `authorizations` array MUST contain exactly one authorization whose identifier is that object and whose sole challenge is `pop-01`. These conditions confirm that the server accepted the paired request; they do not guarantee that validation or issuance will succeed.
-
-If a server returns an order that omits or changes `popKey` or `pop`, or that does not provide exactly one corresponding authorization, the client MUST treat the CSR-less request as unaccepted and abandon that order; see Section 9.2.1 for the complete fallback behavior. The client MUST NOT attempt CSR finalization on the inconsistent order.
+The authorization with an `spki` identifier MUST contain at least one `pop-01` challenge. It MUST NOT contain any other challenge type defined for certificate identifier validation (e.g., `dns-01`, `http-01`), because those challenge types are for a different verification purpose. The authorization MAY carry multiple `pop-01` challenges or other future PoP challenge types.
 
 ## Server Capability Advertisement {#server-capability-advertisement}
 
@@ -365,62 +306,40 @@ An ACME server can advertise support for this extension in its Directory metadat
   "newAccount": "https://acme.example.com/acme/new-acct",
   "newOrder": "https://acme.example.com/acme/new-order",
   "meta": {
-    "popSupported": true
+    "popSupported": true,
+    "popStarSupported": true,
+    "popAutofinalizeSupported": true
   }
 }
 ~~~
 
-The `popSupported` field, located inside the "meta" object, is a boolean. A value of true indicates support for the `pop` identifier type, the `pop-01` challenge type, the `popKey` field, and the CSR-less finalization flow. Absence or a false value indicates that the client cannot rely on CSR-less operation at that server. A successful order response confirms acceptance by retaining the requested `pop` identifier, echoing the accepted `popKey`, and including the corresponding authorization.
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `popSupported` | boolean | The server accepts the `spki` identifier type and `pop-01` challenge, and supports CSR-less finalize. |
+| `popStarSupported` | boolean | The server accepts the `spki` identifier in STAR orders and uses the verified key for auto-renewals. |
+| `popAutofinalizeSupported` | boolean | The server MAY transition an order from `ready` to `processing` without a finalize request (Section 6.2). |
 
-A server that supports the combination of `pop` authorization with STAR certificates SHOULD advertise this capability by including a `popStarSupported` field in the `meta` object:
-
-~~~
-"meta": {
-  "popSupported": true,
-  "popStarSupported": true
-}
-~~~
-
-The `popStarSupported` field, when present and true, indicates that the server accepts `pop` identifiers in STAR orders and will use the validated `popKey` for automatic renewals.
-
-
-### Discovery for STAR Composition {#discovery-for-star-composition}
-
-When a client wishes to request a STAR order {{!RFC8739}} using the CSR-less flow, it SHOULD proceed as follows:
-
-1. Check that the server advertises `popSupported: true` (Section 3.4) and `auto-renewal` support ({{!RFC8739}}, Section 3.2).
-2. Check that the server advertises `popStarSupported: true` (Section 3.4). If absent or false, the client MUST NOT include a `pop` identifier in STAR orders.
-3. If all three are advertised, the client MAY create a STAR order using the CSR-less flow.
-
-A server that does not support the STAR combination MUST reject a STAR order containing a `popKey` and a `pop` identifier with `urn:ietf:params:acme:error:malformed`. A server that supports the STAR combination but rejects the request for a different reason MUST return the error type defined for that reason. For example, it MUST return `badPopKey` when the key is invalid or unsupported, and `popKeyRejectedByPolicy` when the key is acceptable but its use is prohibited by CA policy.
+The absence or a false value of a field indicates the client cannot rely on that capability. A server that does not implement this specification will reject the request with `unsupportedIdentifier`.
 
 ## Composition with Other ACME Extensions {#composition-with-other-acme-extensions}
 
-The following rules apply when a CSR-less order also carries another ACME extension or certificate encoding. Unless stated otherwise, the `pop` authorization composes with the extension orthogonally.
+The following rules apply to CSR-less orders carrying other extensions:
 
-- **With Certificate Profiles:** The `popKey` field and the `profile` field MAY be used together in the same `newOrder` request. The CA MUST use the validated `popKey` as the certificate public key and apply the requested profile to construct the remainder of the certificate.
-- **With STAR Certificates:** The `popKey` field and the `auto-renewal` object {{!RFC8739}}, Section 3.1.1 MAY be used together in the same `newOrder` request. When present together:
-  - Whether a server supports the STAR combination is established via the capability discovery procedure in Section 3.4.1. When combined, the `popKey` recorded in the order at bootstrap time serves as the persistent public key for all automatic renewals within the STAR order's lifetime, in the same way that the CSR serves this role in {{!RFC8739}}, Section 2.2; the retention and renewal-use obligations are specified in Section 3.2, step 6. The client MUST NOT change the `popKey` during the order's auto-renewal lifetime; a change of public key requires a new order with a fresh `pop` authorization. Automatic renewal therefore does not re-run the `pop-01` challenge; the initial PoP validation is reused for the order's lifetime, consistent with {{!RFC8739}}'s reuse of the initial CSR.
-  - Once it becomes `valid`, the `pop` authorization authorizes use of the accepted `popKey` only for automatic renewals under this STAR order. The authorization MUST NOT be used after its `expires` time or the order's `auto-renewal.end-date`, whichever occurs first, and MUST NOT be used to issue a certificate with a `notAfter` later than the `end-date`. Reaching the `end-date` ends automatic issuance but does not change the STAR order resource's status from `valid`. Upon successful cancellation of the STAR order, the server MUST NOT issue any additional certificates for that order. Cross-order reuse of a `pop` authorization remains prohibited (Section 4.3).
-  - The CA MUST NOT require a new `pop-01` challenge or any other proof-of-possession for individual auto-renewals within the same STAR order.
-  - The client MAY terminate the auto-renewal sequence at any time via the cancellation interface defined in {{!RFC8739}}, Section 3.1.2. Upon successful cancellation, the server MUST NOT issue any additional certificates for this Order.
-  - All other {{!RFC8739}} constraints on STAR orders, including the prohibition on `notBefore` and `notAfter` in the order ({{!RFC8739}}, Section 3.1.1), apply unchanged when combined with `pop`.
-- **With Device Attestation:** The `pop` authorization and the device-attestation authorization are independent and may be completed in any order. Both MUST reach the `valid` state before the order becomes `ready`.
-- **With Remote Attestation (RATS):** The `pop` authorization and a `remote-attestation` identifier {{I-D.ietf-acme-rats}} compose orthogonally: both are auxiliary markers that may appear in the same order, are validated independently, and require no special interaction beyond the general rules in Section 3.3.
-- **With C509 Certificates:** The `pop` authorization is compatible with C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}. The client declares the certificate public key in `popKey` as a DER-encoded SPKI, and the server verifies that the CBOR-encoded public key in the issued C509 certificate is cryptographically equivalent to the validated `popKey`, as specified in Section 6.2. When combined with STAR, the CA computes the C509 certificate validity from the STAR order's `auto-renewal` parameters per {{!RFC8739}}, Section 3.5; this applies to C509's compact time encoding without changing its semantics.
-
+- **Certificate Profiles:** An `spki` identifier and a `profile` MAY appear in the same `newOrder` request.
+- **STAR Certificates:** An `spki` identifier and an `auto-renewal` object MAY appear in the same request. The key recorded at bootstrap serves as the persistent public key for all auto-renewals. The client MUST NOT change the key during the auto-renewal period. The client SHOULD check the `popStarSupported` field before initiating a STAR order. For renewals, the server MUST reuse the bootstrap proof only while the order is active and the `spki` authorization remains valid and unexpired.
+- **Device Attestation:** The `spki` authorization and device attestation authorization are independent and both MUST be `valid` before the order becomes `ready`. For key attestation, the server MUST verify that the attestation binds the device identifier in the order to the public key in the accepted `spki` identifier ({{I-D.ietf-acme-device-attest}}).
 
 # The `pop-01` Challenge {#the-pop-01-challenge}
 
-## The `pop` Authorization {#the-pop-authorization}
+## The `spki` Authorization {#the-spki-authorization}
 
-An ACME server that accepts a paired `popKey` and `pop` request creates exactly one authorization for that `pop` identifier with the following shape:
+A server accepting an `spki` identifier creates exactly one authorization for it:
 
 ~~~
 {
   "identifier": {
-    "type": "pop",
-    "value": ""
+    "type": "spki",
+    "value": "<base64url(canonical SPKI)>"
   },
   "status": "pending",
   "challenges": [
@@ -428,237 +347,185 @@ An ACME server that accepts a paired `popKey` and `pop` request creates exactly 
       "type": "pop-01",
       "url": "https://acme.example.com/acme/chall/abc123",
       "status": "pending",
-      "key": "<base64url(DER-encoded SPKI)>",
-      "popNonce": "<base64url(32 random bytes)>"
+      "token": "<base64url random value>",
+      "popNonce": "<base64url(32 random octets)>"
     }
   ]
 }
 ~~~
 
-The `pop` authorization MUST contain exactly one challenge, and that challenge MUST have type `pop-01`. Certificate-identifier authorizations do not receive a `pop-01` challenge from this specification. The empty `pop` identifier value carries neither the key nor an order digest. The `pop` identifier itself MUST NOT be encoded anywhere in the issued certificate, including its `subject` field or `subjectAltName` extension.
-
-In {{!RFC8555}}, an authorization ordinarily represents an account's authority over an identifier. This specification deliberately gives the `pop` authorization a narrower, order-level role: its empty identifier has no standalone control semantics, and the authorization records only whether possession of the key declared by that order has been proved.
+The authorization carries the key in its `identifier`; the challenge does not repeat it. All validation paths obtain the key from the authorization containing the challenge, following the challenge-to-authorization relationship defined in {{!RFC8555}}, Section 7.5.1.
 
 ## Challenge Object Fields {#challenge-object-fields}
 
-The set of fields in the `pop-01` challenge object depends on whether the accepted `popKey` is a signature key or a KEM key, as determined by the server from the `key` field (which mirrors the `popKey`).
+The fields of a `pop-01` challenge depend on whether the key is a signature key or a KEM key.
 
-For signature keys:
+**Signature key:**
 
 ~~~
 {
   "type": "pop-01",
   "url": "https://acme.example.com/acme/chall/abc123",
   "status": "pending",
-  "key": "<base64url(DER-encoded SPKI)>",
-  "popNonce": "<base64url(32 random bytes)>"
+  "token": "<base64url random value>",
+  "popNonce": "<base64url(32 random octets)>"
 }
 ~~~
 
-Field descriptions:
-
-- **type**: Fixed value "pop-01".
-- **url**, **status**: Standard semantics as defined in {{!RFC8555}}, Section 7.1.5. The `status` field follows the full ACME challenge state machine, including `pending`, `processing`, `valid`, and `invalid`. Clients MUST be prepared to observe the `processing` state after submitting a challenge response and MUST poll the challenge URL until a terminal state (`valid` or `invalid`) is reached.
-- **key** (REQUIRED): The Base64URL encoding of the DER-encoded SPKI of the public key to be certified. This MUST be exactly equal to the `popKey` string accepted from the "newOrder" request.
-- **popNonce** (REQUIRED for signature keys): A random value generated by the ACME server for this challenge, Base64URL-encoded. The value MUST be exactly 32 bytes (256 bits) of random data {{!RFC4086}} before Base64URL encoding, providing a fixed-length field for unambiguous concatenation.
-
-For KEM keys:
+**KEM key:**
 
 ~~~
 {
   "type": "pop-01",
   "url": "https://acme.example.com/acme/chall/def456",
   "status": "pending",
-  "key": "<base64url(DER-encoded SPKI)>",
+  "token": "<base64url random value>",
   "challenge_ciphertext": "<base64url(ML-KEM ciphertext)>"
 }
 ~~~
 
-Field descriptions:
+- `token`: A random value identifying the challenge, containing at least 128 bits of entropy {{RFC4086}}.
+- **`popNonce`** (signature keys only): A server-generated random value. Before Base64URL encoding, it MUST be exactly 32 octets (256 bits) of random data, giving the concatenation in Section 5.1 a fixed-length field.
+- **`challenge_ciphertext`** (KEM keys only): The Base64URL encoding of the ciphertext resulting from encapsulating to the key in the authorization identifier.
 
-- **type**, **url**, **status**, **key**: Same as above.
-- **challenge_ciphertext** (REQUIRED for KEM keys): The Base64URL encoding of the ciphertext produced by the server's KEM Encapsulate operation using the public key from the `key` field.
-
-The `popNonce` and `challenge_ciphertext` fields are mutually exclusive: each `pop-01` challenge object MUST contain exactly one of them.
+`popNonce` and `challenge_ciphertext` are mutually exclusive; each `pop-01` challenge object MUST contain exactly one of them. The challenge object does not contain a `key` field: the key is the `identifier` value of the authorization containing it.
 
 ## Authorization Reuse and Lifecycle {#authorization-reuse-and-lifecycle}
 
-The authorization-reuse cases described in {{!RFC8555}}, Section 7.1.3 do not apply to the `pop` authorization bound to a specific order and `popKey`. A `pop` authorization:
+The `spki` authorization MAY carry multiple challenges. At least one `pop-01` challenge is required, and extensions may define other challenge types. Within an authorization, challenges are alternatives.
+
+The authorization reuse scenarios of {{!RFC8555}}, Section 7.1.3, do not apply to `spki` authorizations. Such an authorization:
 
 - MUST NOT be reused from another order.
-- MUST NOT be obtained via pre-authorization {{!RFC8555}}, Section 7.4.1.
+- MUST NOT be obtained via pre-authorization.
 - MUST NOT be satisfied by an external authorization.
-- Requires a fresh authorization and a fresh `pop-01` challenge for every order containing an accepted `popKey` and `pop` pair.
+- Requires a new authorization and new challenge material for each order carrying the same `spki` identifier.
 
-This non-reuse rule is a deliberate design choice rather than an implementation limitation. Each order requires fresh proof that the private key is held for that specific certificate request; reusing a `pop` authorization across orders would weaken that order-specific binding.
-
-A `pop` authorization is bound exclusively to its originating order. For an order that is not a STAR order, the `expires` value of the `pop` authorization MUST NOT be later than the `expires` value of the associated order. For a STAR order, the `expires` value of the `pop` authorization MUST NOT be later than the order's `auto-renewal.end-date`. The STAR order's `expires` value does not define the end of its automatic-renewal period; after the `end-date`, the STAR order resource remains in the `valid` state, as specified in {{!RFC8739}}.
-
-If an order that is not a STAR order enters a terminal state due to failure (`invalid` or `expired`), the server MUST transition the `pop` authorization and its `pop-01` challenge to corresponding terminal states, if they are not already terminal. When such an order reaches `valid`, the `pop` authorization is already `valid` and no further transition is required.
-
-For a STAR order, successful cancellation MUST prevent further certificate issuance and MUST transition the associated `pop` authorization to `deactivated`, if it is not already terminal. When the STAR order reaches its `auto-renewal.end-date`, the server MUST NOT use the `pop` authorization for further certificate issuance and MUST transition the authorization to `expired`, if it is not already terminal. Reaching the `end-date` does not change the STAR order resource's status from `valid`.
-
-Clients MUST NOT send a deactivation request for a `pop` authorization. A server receiving such a request MUST reject it with `urn:ietf:params:acme:error:malformed`; cancellation of the associated STAR order implicitly deactivates the `pop` authorization.
-
-The `pop` authorization follows the standard ACME authorization state machine in {{!RFC8555}}, including the applicable `invalid`, `deactivated`, `expired`, and `revoked` terminal states. It is subject to the same `expires` and `Retry-After` semantics as other ACME authorizations. Section 5.4 defines the additional cleanup required when this order-bound authorization, its challenge, or its associated order terminates.
+The `spki` authorization is a normal ACME authorization and follows the {{!RFC8555}} state machine, including `invalid`, `deactivated`, `expired`, and `revoked` terminal states. A client MAY deactivate it via a standard deactivation request; the server MUST accept this request like any other authorization and MUST NOT treat deactivation as a proof failure.
 
 # Proof-of-Possession Execution {#proof-of-possession-execution}
 
 ## PoP for Signature Keys {#pop-for-signature-keys}
 
-In signature key mode, the `pop-01` challenge object contains the `popNonce` field. The client constructs the proof as follows:
+In signature mode, the challenge carries a `popNonce`. The client constructs the proof as follows:
 
-1. Let `raw_newOrder` be the exact octets obtained by Base64URL-decoding the JWS `payload` member of the "newOrder" request, before JSON parsing.
+1. Let `raw_newOrder` be the octets obtained by Base64URL-decoding the `newOrder` JWS payload before JSON parsing.
 
-2. Compute `newOrder_hash = SHA-256(raw_newOrder)`.
+2. Compute `newOrder_hash = SHA-256(raw_newOrder)` and encode it as `newOrderHash` in the response (Section 5.3).
 
-3. Let `popNonce_bytes` be the raw bytes obtained by Base64URL-decoding the `popNonce` field.
+3. Let `popNonce_octets` be the octets obtained by decoding the `popNonce` field.
 
 4. Construct the message to be signed:
 
-   ```text
-   to_sign = "ACME-pop-01-sig v1:" || popNonce_bytes || newOrder_hash
-   ```
+   ~~~
+   to_sign = "ACME-pop-01-sig v1:" || popNonce_octets
+                || newOrder_hash
+   ~~~
 
-   where `||` denotes raw byte concatenation and "ACME-pop-01-sig v1:" is a fixed 19-byte ASCII domain separation prefix. Since `newOrder_hash` occupies the final 32 bytes and has a fixed length, the boundary between `popNonce_bytes` and `newOrder_hash` is always unambiguous.
-
-5. Compute the signature:
-
-   ```text
-   proof = base64url( Sign(privateKey, to_sign) )
-   ```
-
-   `Sign(key, message)` denotes a complete signing operation over `message` (with hashing internal to the algorithm).
-
-Each challenge gets a fresh `popNonce` (Section 4.2), so a captured proof cannot be replayed against another challenge of the same order.
-
-The signature algorithm is determined by the key type declared in the `key` field's SPKI. The following table defines the normative baseline proof mappings:
-
-| Key type          | SPKI algorithm identification          | Signature algorithm          |
-| ----------------- | -------------------------------------- | ---------------------------- |
-| EC P-256          | id-ecPublicKey, namedCurve = secp256r1 | ECDSA with SHA-256           |
-| EC P-384          | id-ecPublicKey, namedCurve = secp384r1 | ECDSA with SHA-384           |
-| EC P-521          | id-ecPublicKey, namedCurve = secp521r1 | ECDSA with SHA-512           |
-| Ed25519           | 1.3.101.112                            | Ed25519 {{!RFC8032}}            |
-| RSA               | rsaEncryption (1.2.840.113549.1.1.1)   | RSASSA-PSS with SHA-256      |
-| ML-DSA-44         | 2.16.840.1.101.3.4.3.17                | ML-DSA-44 {{FIPS-204}}         |
-| ML-DSA-65         | 2.16.840.1.101.3.4.3.18                | ML-DSA-65 {{FIPS-204}}         |
-| ML-DSA-87         | 2.16.840.1.101.3.4.3.19                | ML-DSA-87 {{FIPS-204}}         |
-| SLH-DSA-SHA2-128s | 2.16.840.1.101.3.4.3.20                | SLH-DSA-SHA2-128s {{FIPS-205}} |
-| SLH-DSA-SHA2-128f | 2.16.840.1.101.3.4.3.21                | SLH-DSA-SHA2-128f {{FIPS-205}} |
-| SLH-DSA-SHA2-192s | 2.16.840.1.101.3.4.3.22                | SLH-DSA-SHA2-192s {{FIPS-205}} |
-| SLH-DSA-SHA2-192f | 2.16.840.1.101.3.4.3.23                | SLH-DSA-SHA2-192f {{FIPS-205}} |
-| SLH-DSA-SHA2-256s | 2.16.840.1.101.3.4.3.24                | SLH-DSA-SHA2-256s {{FIPS-205}} |
-| SLH-DSA-SHA2-256f | 2.16.840.1.101.3.4.3.25                | SLH-DSA-SHA2-256f {{FIPS-205}} |
-{: #tab-1 title="Signature-Key Proof Algorithm Mappings"}
-
-The Ed25519 SPKI OID and encoding are defined by {{!RFC8410}}, the ML-DSA OIDs are defined by {{!RFC9881}}, and the SLH-DSA OIDs are defined by {{!RFC9909}}. A client using a listed key type MUST use the corresponding mapping, and a server that accepts that key type MUST verify the proof accordingly.
-
-A server is not required to support every key type in this table. However, if a server supports a public key algorithm not listed in this table, the mapping for that algorithm (including the exact signature algorithm and byte encoding) MUST be defined in a separate extension specification. Otherwise, the server MUST reject such keys with `urn:ietf:params:acme:error:badPopKey`. This ensures interoperability and avoids ambiguity in proof verification.
-
-**Context parameter for ML-DSA and SLH-DSA.** For ML-DSA {{FIPS-204}} and SLH-DSA {{FIPS-205}}, the signing operation uses the default context string as defined in the respective specification. The default context is the empty string (length 0). Implementations MUST NOT use a non-empty context string when constructing the `to_sign` input, to ensure interoperability across independent implementations.
-
-**RSA SPKI AlgorithmIdentifier.**
-
-This document supports RSA keys identified by the `rsaEncryption` AlgorithmIdentifier (1.2.840.113549.1.1.1) with NULL parameters as specified in {{!RFC3279}}, Section 2.3.1.
-
-For RSA keys with `rsaEncryption` AlgorithmIdentifier, the proof of possession MUST use RSASSA-PSS with SHA-256 (PS256) as defined in {{!RFC7518}}, Section 3.5, with MGF1 using SHA-256 and a salt length equal to the hash output length (32 bytes).
-
-The `rsaEncryption` OID is retained in the certificate SPKI for broad ecosystem compatibility; the PSS algorithm for the PoP proof is enforced by this protocol specification, independent of the certificate's AlgorithmIdentifier.
-
-RSA keys identified by the `rsassaPss` AlgorithmIdentifier (1.2.840.113549.1.1.10) in the SPKI MUST be rejected with `urn:ietf:params:acme:error:badPopKey`. The `rsassaPss` OID carries additional parameters (hashAlgorithm, maskGenAlgorithm, saltLength) that would introduce unnecessary complexity to the PoP verification and are not required for the ACME proof-of-possession context. Clients SHOULD use the `rsaEncryption` AlgorithmIdentifier for RSA keys used in ACME `popKey` fields.
-
-Byte encoding of signature values:
-
-- ECDSA: IEEE P1363 {{P1363}} format (`r || s`).
-- RSASSA-PSS: PS256 algorithm as defined in {{!RFC7518}}, Section 3.5.
-- Ed25519: 64-octet `R || S` encoding {{!RFC8032}}, Section 5.1.6.
-- ML-DSA: byte encoding defined in {{FIPS-204}}.
-- SLH-DSA: signature data format specified in {{FIPS-205}} Sections 9.2 and 9.3.
-
-## PoP for KEM Keys {#pop-for-kem-keys}
-
-In KEM key mode, the `pop-01` challenge object contains the `challenge_ciphertext` field. The KEM algorithm is uniquely determined by the AlgorithmIdentifier in the `key` field's SPKI. The AlgorithmIdentifier OID includes the parameter set identifier, and its parameters field MUST be absent as specified in {{!RFC9935}}. The `subjectPublicKey` BIT STRING MUST contain exactly the raw ML-KEM encapsulation-key octets, with no additional ASN.1 wrapping, and its length MUST match the selected parameter set in the table below.
-
-| Key type    | Public key length (bytes) | Ciphertext length (bytes) | SPKI AlgorithmIdentifier OID |
-| ----------- | ------------------------: | ------------------------: | ---------------------------- |
-| ML-KEM-512  |                       800 |                       768 | 2.16.840.1.101.3.4.4.1       |
-| ML-KEM-768  |                      1184 |                      1088 | 2.16.840.1.101.3.4.4.2       |
-| ML-KEM-1024 |                      1568 |                      1568 | 2.16.840.1.101.3.4.4.3       |
-{: #tab-2 title="ML-KEM Parameter Mappings"}
-
-**Composite KEM keys.** The KEM construction in this section is algorithm-agnostic: it requires only that client and server can perform the encapsulation and decapsulation operations and agree on the resulting shared secret. When the composite ML-KEM specification {{I-D.ietf-lamps-pq-composite-kem}} is published, composite keys can be supported at the AlgorithmIdentifier level alone: a composite `popKey` would use the composite key encoding and composite AlgorithmIdentifier defined in that document, and the server-side and client-side flows below would apply unchanged, with the length checks in Section 3.2 and step 2 below evaluated against the composite public-key and ciphertext lengths defined by that document. The composite KEM algorithms defined in {{I-D.ietf-lamps-pq-composite-kem}} would be treated as a single KEM entity in this protocol; their internal ECDH, X25519, or X448 components would not be individually exposed to the PoP protocol. The exclusion of DHKEM in Section 1.2 applies to standalone DH-based KEMs, not to composite KEMs that encapsulate a DH component within a unified encapsulation operation.
-
-Server-side (challenge creation):
-
-1. After the ML-KEM encapsulation-key checks required by Section 3.2 have succeeded, execute ML-KEM.Encaps using the public key from the `key` field, obtaining a shared secret `shared_secret` and a ciphertext `ct`.
-
-2. Verify that the length of `ct` matches the ciphertext length for the declared KEM algorithm.
-
-3. Derive a MAC key using HKDF {{!RFC5869}}:
-
-   ```text
-   prk = HKDF-Extract[SHA-256](salt, IKM = shared_secret)
-   mac_key = HKDF-Expand[SHA-256](prk,
-             info = ASCII("ACME-pop-01-KEM v1"), L = 32)
-   ```
-
-   The salt parameter to HKDF-Extract is omitted. Implementations MUST use the default salt defined in {{!RFC5869}}, Section 2.2: a string of HashLen zero octets.
-
-4. Each invocation of ML-KEM.Encaps generates a fresh ephemeral secret and ciphertext, which is encoded in the `challenge_ciphertext` field. Servers MUST NOT reuse a ciphertext across challenges. A fresh encapsulation makes the derived `mac_key` unique to this challenge, limiting the impact of any single `mac_key` compromise; the `newOrder_hash` binding (Section 5.5) independently prevents replay of proofs across orders.
-
-5. Fill the `challenge_ciphertext` field with the Base64URL encoding of `ct`, and stage `mac_key` as challenge-specific state linked to the order.
-
-6. After construction of the challenge object is complete, atomically commit the order, authorization, challenge, and proof state. On success, destroy `shared_secret`, `prk`, and all intermediate secret state other than the retained `mac_key`.
-
-Client-side (proof generation):
-
-1. Let `ct` be the raw bytes obtained by Base64URL-decoding the `challenge_ciphertext` field.
-
-2. Perform KEM Decapsulate(ct) using the private key corresponding to the public key in the `key` field, obtaining `shared_secret`.
-
-3. Derive `mac_key` using the same parameters as the server:
-
-   ```text
-   prk = HKDF-Extract[SHA-256](salt, IKM = shared_secret)
-   mac_key = HKDF-Expand[SHA-256](prk,
-             info = ASCII("ACME-pop-01-KEM v1"), L = 32)
-   ```
-
-   The salt parameter to HKDF-Extract is omitted. Implementations MUST use the default salt defined in {{!RFC5869}}, Section 2.2: a string of HashLen zero octets.
-
-4. Compute `newOrder_hash = SHA-256(raw_newOrder)`.
+   where `||` denotes octet concatenation, and "ACME-pop-01-sig v1:" is a fixed 19-octet ASCII domain separation prefix. The `newOrder_hash` occupies the final 32 octets.
 
 5. Compute the proof:
 
-   ```text
+   ~~~
+   proof = base64url( Sign(privateKey, to_sign) )
+   ~~~
+
+The signature algorithm is determined by the key type declared in the authorization identifier. The following table defines the normative baseline proof mappings:
+
+| Key type | SPKI AlgorithmIdentifier | Signature algorithm |
+| :--- | :--- | :--- |
+| EC P-256 | id-ecPublicKey, namedCurve = secp256r1 | ECDSA with SHA-256 |
+| EC P-384 | id-ecPublicKey, namedCurve = secp384r1 | ECDSA with SHA-384 |
+| EC P-521 | id-ecPublicKey, namedCurve = secp521r1 | ECDSA with SHA-512 |
+| Ed25519 | 1.3.101.112 | Ed25519 {{!RFC8032}} |
+| RSA | rsaEncryption (1.2.840.113549.1.1.1) | RSASSA-PSS with SHA-256 |
+| ML-DSA-44 | 2.16.840.1.101.3.4.3.17 | ML-DSA-44 {{FIPS-204}} |
+| ML-DSA-65 | 2.16.840.1.101.3.4.3.18 | ML-DSA-65 {{FIPS-204}} |
+| ML-DSA-87 | 2.16.840.1.101.3.4.3.19 | ML-DSA-87 {{FIPS-204}} |
+| SLH-DSA-SHA2-128s | 2.16.840.1.101.3.4.3.20 | SLH-DSA-SHA2-128s{{FIPS-205}} |
+| SLH-DSA-SHA2-128f | 2.16.840.1.101.3.4.3.21 | SLH-DSA-SHA2-128f{{FIPS-205}} |
+| SLH-DSA-SHA2-192s | 2.16.840.1.101.3.4.3.22 | SLH-DSA-SHA2-192s{{FIPS-205}} |
+| SLH-DSA-SHA2-192f | 2.16.840.1.101.3.4.3.23 | SLH-DSA-SHA2-192f{{FIPS-205}} |
+| SLH-DSA-SHA2-256s | 2.16.840.1.101.3.4.3.24 | SLH-DSA-SHA2-256s{{FIPS-205}} |
+| SLH-DSA-SHA2-256f | 2.16.840.1.101.3.4.3.25 | SLH-DSA-SHA2-256f{{FIPS-205}} |
+{: #tab-1 title="Signature-Key Proof Algorithm Mappings"}
+
+A client using a listed key type MUST use the corresponding mapping, and a server that accepts that key type MUST verify the proof accordingly.
+
+ECDSA proofs MUST use the {{P1363}} encoding `r || s`, with each unsigned integer encoded in big-endian order in exactly 32, 48, or 66 octets for P-256, P-384, or P-521, respectively. RSA proofs MUST use PS256 ({{RFC7518}}, Section 3.5), including MGF1 with SHA-256 and a 32-octet salt. ML-DSA and SLH-DSA proofs MUST use the pure signature algorithm with an empty context.
+
+## PoP for KEM Keys {#pop-for-kem-keys}
+
+In KEM mode, the challenge carries `challenge_ciphertext`. The KEM algorithm is determined by the `AlgorithmIdentifier` in the authorization identifier: the OID selects the parameter set, its `parameters` field is absent {{!RFC9935}}, and the `subjectPublicKey` BIT STRING contains exactly the raw encapsulation key octets without extra ASN.1 wrapping, with a length matching the parameter set in {{tab-2}}.
+
+| Key type | Public key length (octets) | Ciphertext length (octets) | SPKI AlgorithmIdentifier OID |
+| :--- | :--- | :--- | :--- |
+| ML-KEM-512 | 800 | 768 | 2.16.840.1.101.3.4.4.1 |
+| ML-KEM-768 | 1184 | 1088 | 2.16.840.1.101.3.4.4.2 |
+| ML-KEM-1024 | 1568 | 1568 | 2.16.840.1.101.3.4.4.3 |
+{: #tab-2 title="ML-KEM Parameter Mappings"}
+
+**Composite KEM keys.** The construction in this section is algorithm-agnostic: it only requires that both parties can encapsulate, decapsulate, and agree on a secret. When {{I-D.ietf-lamps-pq-composite-kem}} is published, composite keys are supported solely via their AlgorithmIdentifier: they use the encoding and AlgorithmIdentifier defined in that document, the flow below applies as-is, and the length checks in Section 3.3 and this section evaluate against the composite lengths defined there. The composite KEM is treated here as a single KEM entity; its internal ECDH, X25519, or X448 components are not exposed to the protocol.
+
+On the server side, when creating the authorization and its challenge:
+
+1. After the checks in Section 3.3 pass, run Encaps against the key in the authorization identifier to obtain a secret `shared_secret` and a ciphertext `ct`.
+
+2. Verify that the `ct` length exactly matches the declared parameter set. If not, fail with `serverInternal`.
+
+3. Derive the MAC key using HKDF {{!RFC5869}}:
+
+   ~~~
+   prk = HKDF-Extract[SHA-256](salt, IKM = shared_secret)
+   mac_key = HKDF-Expand[SHA-256](prk,
+             info = ASCII("ACME-pop-01-KEM v1"), L = 32)
+   ~~~
+
+   For HKDF-Extract, the salt is omitted; implementations MUST use the default value from {{!RFC5869}}, Section 2.2, which is a string of HashLen zero octets.
+
+4. Each invocation produces a new ephemeral secret and ciphertext. The server MUST NOT reuse a ciphertext across challenges. The fresh encapsulation makes the `mac_key` unique to this challenge, preventing replay against another challenge even for identical order payloads. The order hash also prevents reuse of the proof for a different order payload (Section 5.5).
+
+5. Place the Base64URL encoding of `ct` into `challenge_ciphertext`, and store `mac_key` as challenge state bound to the order.
+
+6. Once the challenge object is constructed, atomically commit the order, authorization, challenge, and proof state. After success, destroy `shared_secret`, `prk`, and all intermediate secrets except the retained `mac_key`.
+
+On the client side, when generating the proof:
+
+1. Let `ct` be the octets obtained by decoding `challenge_ciphertext`.
+
+2. Run Decaps with the private key corresponding to the authorization identifier to obtain `shared_secret`.
+
+3. Derive `mac_key` using the same parameters as the server, omitting the salt and using the default value from {{!RFC5869}}, Section 2.2.
+
+4. Compute `newOrder_hash = SHA-256(raw_newOrder)`, and encode it as `newOrderHash`.
+
+5. Compute the proof:
+
+   ~~~
    proof = base64url( HMAC-SHA-256(mac_key, newOrder_hash) )
-   ```
+   ~~~
 
-The client SHOULD verify that the length of the decoded `challenge_ciphertext` matches the expected length for the KEM algorithm identified in the `key` field, to reject malformed ciphertexts early and avoid unexpected behavior in decapsulation.
+The client SHOULD verify that the length of the decoded challenge_ciphertext matches the expected length for the KEM algorithm identified by the authorization identifier, to reject malformed ciphertexts early and avoid unexpected behavior in decapsulation.
 
-The client MUST NOT use `shared_secret` directly as the HMAC key; `mac_key` MUST be derived via HKDF. After submitting the proof, the client SHOULD immediately destroy `shared_secret`, `prk`, and `mac_key` from memory.
-
+The client MUST NOT use shared_secret directly as the HMAC key; mac_key MUST be derived via HKDF.  After submitting the proof, the client SHOULD immediately destroy shared_secret, prk, and mac_key from memory.
 
 ## Client Response Submission {#client-response-submission}
 
-After constructing the proof, the client submits it to the challenge URL in an account-key-authenticated ACME JWS. The decoded JWS payload is a JSON object containing the `proof` field:
+The client submits the proof to the challenge URL using an ACME JWS authenticated with the account key. The decoded payload contains two members:
 
 ~~~
-POST /acme/chall/abc123 HTTP/1.1
-Host: acme.example.com
-Content-Type: application/jose+json
-
 {
-  "protected": "<base64url(protected-header)>",
-  "payload": "<base64url({\"proof\":\"...\"})>",
-  "signature": "<base64url(account-key-signature)>"
+  "proof": "<base64url(proof_bytes)>",
+  "newOrderHash": "<base64url(sha256(raw_newOrder))>"
 }
 ~~~
 
-The `proof` field carries the signature (signature key mode) or HMAC (KEM key mode). The `proof` field is the single response field defined for the `pop-01` challenge type, as specified in {{!RFC8555}}, Section 7.5.1. Servers MUST ignore any other fields in the challenge response payload. A server MUST reject an invalid JSON object, a missing or non-string `proof`, invalid Base64URL, or a proof with an invalid encoding or length with `urn:ietf:params:acme:error:malformed`.
+- `proof`: The signature (signature mode) or HMAC (KEM mode), Base64URL-encoded.
+- `newOrderHash`: The Base64URL encoding of SHA-256(`raw_newOrder`).
 
-The client MUST submit the challenge response using the same account key with which the order was created. The client MUST retain `raw_newOrder` for the duration of the order lifecycle, as it is needed to recompute `newOrder_hash` for proof construction. The client SHOULD destroy all intermediate secret material (`shared_secret`, `prk`, and `mac_key` in KEM mode) immediately after submitting the proof, as specified in Section 5.2.
+`newOrderHash` is REQUIRED in both modes. It gives the server a value to compare with its cached octets and gives the signing device a digest of the order contents. A proof missing this member MUST be rejected.
+
+The server MUST ignore any other members in the response payload. The server MUST reject the request with `urn:ietf:params:acme:error:malformed` if the payload is not a valid JSON object, `proof` or `newOrderHash` is missing or non-string, Base64URL is invalid, or `newOrderHash` does not decode to exactly 32 octets.
 
 ## Server Validation {#server-validation}
 
@@ -668,36 +535,36 @@ This section describes how the server validates the submitted proof and manages 
 
 Upon receiving a syntactically valid response, the server:
 
-1. Follows the authoritative `challenge -> authorization -> order -> account` relationship and retrieves the accepted `popKey`, stored `newOrder_hash`, and challenge-specific material (`popNonce_bytes` for signature mode or `mac_key` for KEM mode).
-2. MUST immediately transition the `pop-01` challenge to the `processing` state, indicating that cryptographic validation is in progress.
-3. Selects the validation path based on the field present in the challenge object:
-   - Signature key mode: Constructs `to_sign` and verifies the signature.
-   - KEM key mode: Computes HMAC-SHA-256(mac_key, newOrder_hash) and compares it (using constant-time comparison) with the submitted proof.
-4. Upon completion of the cryptographic validation:
-   - If validation succeeds, the server sets the `pop-01` challenge and its containing `pop` authorization to `valid`.
-   - If validation fails, the server sets both to `invalid`, records `urn:ietf:params:acme:error:badPoP` on the challenge, and sets the order to `invalid`.
-5. Applies the proof-material lifecycle rule in Section 5.4.2 after updating resource states.
+1. Retrieves the key from the authorization identifier, the stored `newOrderHash`, and the challenge-specific material (`popNonce` octets or `mac_key`).
 
-The server MAY complete validation synchronously, in which case the `processing` state MAY be transient and not observable by the client.
+2. MUST atomically move the challenge from `pending` to `processing` only while the authorization and order are `pending` and the material is unconsumed. A duplicate submission MUST NOT start a second validation.
+
+3. Compares the submitted `newOrderHash` with the stored value in constant time, before any signature operation. If they differ, the server fails the validation as described in step 5.
+
+4. Verifies the proof:
+
+   - Signature mode: Constructs `to_sign` from the stored `popNonce` octets and the stored `newOrder_hash`, and verifies the signature.
+   - KEM mode: Computes `HMAC-SHA-256(mac_key, newOrder_hash)` and compares it in constant time.
+5. The server MUST commit the result atomically only while the challenge is `processing`, the authorization and order are `pending`, and the proof material is unconsumed. Otherwise it discards the result. On success, it sets the challenge and the containing `spki` authorization to `valid`. On failure, it sets both to `invalid`, records `urn:ietf:params:acme:error:badPoP` on the challenge, and sets the order to `invalid`.
+
+6. After updating resource states, applies the lifecycle rules defined in Section 5.4.2.
+
+The server MAY perform synchronous validation, in which case `processing` may be transient and unobservable.
 
 ### Proof-Material Lifecycle {#proof-material-lifecycle}
 
-The server MUST immediately destroy the locally stored `popNonce_bytes` (signature-key mode) or `mac_key` (KEM-key mode), and mark that proof material as consumed, upon the earliest of:
+The server MUST destroy the stored `popNonce` octets (signature mode) or `mac_key` (KEM mode) and mark the material as consumed upon the earliest of the following events:
 
-- the associated STAR order {{!RFC8739}} entering `canceled`;
-- the `pop-01` challenge entering `valid` or `invalid`;
-- the containing `pop` authorization entering `invalid`, `deactivated`, `expired`, or `revoked`;
-- the associated order entering `invalid`, including because an unfinalized order expired or another authorization reached a final state other than `valid`; or
-- the ACME account owning the associated order entering `deactivated` or `revoked`.
+*   The associated STAR order {{!RFC8739}} enters `canceled`.
+*   The `pop-01` challenge enters `valid` or `invalid`.
+*   Another challenge satisfies the containing authorization. The server MUST retire the other `pending` or `processing` challenges and discard their late results.
+*   The containing `spki` authorization enters `invalid`, `deactivated`, `expired`, or `revoked`.
+*   The associated order enters `invalid`, including expiration of an unfinalized order or another authorization entering a terminal state other than `valid`.
+*   The ACME account owning the order enters `deactivated` or `revoked`.
 
-**Challenge termination.** If the containing `pop` authorization enters `invalid`, `deactivated`, `expired`, or `revoked` while its `pop-01` challenge is `pending` or `processing`, the server MUST set the challenge to `invalid` without replacing the authorization's terminal state.
+If the containing authorization enters a terminal state while the challenge is still `pending` or `processing`, the server MUST set the challenge to `invalid` without replacing the authorization's own terminal state. If the associated order enters `invalid`, the server MUST set `pending` or `processing` challenges to `invalid` and MUST set the containing authorization to `invalid` if it is still `pending`.
 
-**Order termination.** If the associated order enters `invalid`, the server MUST set any `pending` or `processing` `pop-01` challenge to `invalid` and MUST set its containing `pop` authorization to `invalid` if that authorization is still `pending`. When a nonterminal `pop-01` challenge is made `invalid` solely because its containing authorization or associated order terminated, the server MUST NOT attach a `badPoP` error, because no cryptographic proof validation failed. If an error is included for an independently applicable reason, the problem document MUST describe that actual reason; otherwise the server SHOULD omit the challenge's `error` field.
-
-
-**STAR termination.** If the associated STAR order enters `canceled`, the server MUST destroy the proof material as specified above, and MUST set any `pending` or `processing` `pop-01` challenge to `invalid` without attaching a `badPoP` error.
-
-**Post-termination handling.** After any lifecycle trigger above, the server MUST NOT process another proof submission or change the challenge state in response to such a submission. Account-authenticated POST-as-GET retrieval of the terminal challenge resource remains governed by {{!RFC8555}}. Destruction triggered by account deactivation or revocation does not by itself define additional order, authorization, or challenge state transitions; account deactivation and resource-state handling follow {{!RFC8555}}, Section 7.3.6 and server policy.
+After any of the above triggers, the server MUST NOT process another proof submission or change the challenge state in response to one. Account-authenticated POST-as-GET retrieval of terminal challenges remains subject to {{!RFC8555}}. Destruction triggered by account deactivation or revocation does not itself define further order, authorization, or challenge state transitions; those transitions are handled per {{!RFC8555}}, Section 7.3.6, and server policy.
 
 ## Order Binding {#order-binding}
 
@@ -709,282 +576,213 @@ The proof binds only to the JWS payload, not the protected header. The integrity
 
 **Proof construction versioning.** Both proof constructions carry a version marker in their domain separation prefixes ("v1"): `"ACME-pop-01-sig v1:"` for signature keys and `"ACME-pop-01-KEM v1"` for KEM keys. The trailing colon in the signature-mode prefix is part of the domain separation string; it is absent in KEM mode, where the string serves as the HKDF `info` and needs no delimiter. The marker is a domain separation label, not an in-band negotiation mechanism; any incompatible change to a construction requires a new challenge type in a separate extension specification.
 
-
 # Finalization {#finalization}
 
 ## Finalize Request {#finalize-request}
 
-An order for which the server accepted the `popKey` and `pop` pair contains one `pop` authorization. When its sole `pop-01` challenge becomes `valid`, the server sets the `pop` authorization to `valid`. The order becomes `ready` only when that `pop` authorization and every other authorization listed by the order are `valid`; challenges within a certificate-identifier authorization remain alternatives under {{!RFC8555}}. The server does not push the `ready` transition; the client retrieves the order URL using POST-as-GET until the returned order object is `ready`.
-
-After an order using the CSR-less flow becomes `ready`, the client MUST send an account-key-authenticated finalize JWS. The decoded JWS payload MUST parse as a JSON object with no members:
+For orders carrying an accepted `spki` identifier, once the order enters `ready`, the client sends an account-key-authenticated finalize JWS whose payload is a JSON object with no members:
 
 ~~~
-POST /acme/order/xyz/finalize HTTP/1.1
-Host: acme.example.com
-Content-Type: application/jose+json
-
-{
-  "protected": "<base64url(protected-header)>",
-  "payload": "e30",
-  "signature": "<base64url(account-key-signature)>"
-}
+{}
 ~~~
 
-The value `e30` is the Base64URL encoding of the two UTF-8 octets `{}` and is the recommended deterministic representation.
+The value `e30` is the Base64URL encoding of the two UTF-8 octets `{}`. This is the deterministic representation the client SHOULD use.
 
-Before processing a finalize request, the server MUST verify that all authorizations associated with the order, including the `pop` authorization, are still in the `valid` state and have not expired. If any authorization has entered a terminal state other than `valid`, the server MUST transition the order to `invalid` and return an appropriate error.
+Only when transitioning a `ready` order to `processing`, the server MUST verify that every authorization of the order (including the `spki` authorization) is still valid and unexpired. If any authorization is in a terminal state other than `valid`, the server MUST set the order to `invalid` and return the corresponding error. Concurrent finalize and autofinalize attempts MUST start issuance at most once.
 
-For an order with an accepted `popKey` and `pop` pair, the server MUST reject any finalize payload that is not an empty JSON object with `urn:ietf:params:acme:error:malformed`. This includes, but is not limited to, payloads containing a `csr` field. The empty-payload requirement applies only to the finalize endpoint. Other authenticated POSTs to the order resource (e.g., STAR cancellation per {{!RFC8739}}, Section 3.1.2) are unaffected.
+For orders carrying an accepted `spki` identifier, the server MUST reject any finalize payload that is not an empty JSON object, including payloads containing a `csr` member, with `urn:ietf:params:acme:error:malformed`. This requirement applies only to the finalize endpoint; other authenticated POSTs to the order resource (such as STAR cancellation per {{!RFC8739}}, Section 3.1.2) are unaffected.
 
-If the order has not reached the `ready` state (e.g., the `pop` authorization is still `pending`), the server MUST return an `orderNotReady` error, consistent with {{!RFC8555}}, Section 7.4.
+If the order is still `pending` (e.g., the `spki` authorization is not yet valid), the server MUST return `orderNotReady`, consistent with {{!RFC8555}}, Section 7.4. If the order is already `processing` (e.g., as a result of autofinalize per Section 6.2), the server MUST process it as described in that section, returning the current order object rather than an `orderNotReady` error. If the order is already `valid`, the server MUST return the current order object unchanged.
 
-If the order is already in the `valid` state, the server MUST return the current order object without modification, consistent with {{!RFC8555}}, Section 7.4.
+## Autofinalize {#autofinalize}
+
+A server advertising `popAutofinalizeSupported: true` MAY transition an order carrying an accepted `spki` identifier from `ready` directly to `processing` after all authorizations are valid, without waiting for a finalize request.
+
+A server performing autofinalize:
+
+- MUST have everything required to construct the certificate at the time of transition.
+- MUST perform the same authorization re-check required for a finalize request.
+- MUST accept a finalize request while the order is `processing` and respond with the current order object rather than `orderNotReady`, preventing clients written to a "finalize after ready" sequence from failing due to an unobservable race.
+- MUST NOT revert an order from `processing` or `valid` to `ready`.
+
+**Backward Compatibility Fallback:**
+Clients MUST NOT assume the order will remain in `ready`. A client polls the order URL and proceeds when the status is `processing` or `valid`, and sends a finalize request only when it observes `ready`. If a client sends a finalize request after the order has transitioned to `processing`, it MUST treat the returned order object as authoritative.
 
 ## Certificate Issuance {#certificate-issuance}
 
-For a successful finalize request, the server returns HTTP 200 with an updated order object as specified by {{!RFC8555}}. When issuing the certificate, the server uses:
+In response to a successful finalize request, the server returns HTTP 200 with the updated order object, as specified in {{!RFC8555}}. When issuing the certificate, the server uses the following parameters:
 
-- **Public key:** The DER SubjectPublicKeyInfo octets to be placed in the certificate. The server MUST confirm that the public key to be placed in the certificate is cryptographically equivalent to the public key declared in the accepted order's `popKey`. For DER-encoded X.509 certificates, this is achieved by byte-for-byte comparison of the DER SubjectPublicKeyInfo octets. For C509 certificates, the server MUST verify that the CBOR-encoded subjectPublicKey represents the same cryptographic key as the DER-encoded popKey. Implementations SHOULD decode the key parameters from both encodings and compare the underlying mathematical values (e.g., RSA modulus and exponent, EC curve and point coordinates, ML-KEM parameter set and public key bytes). Support for C509 certificate issuance is optional; implementations that do not support C509 are unaffected by this dependency.
-- **Identifiers:** The certificate identifiers authorized for the order. The `pop` identifier MUST NOT be encoded anywhere in the issued certificate, including its `subject` field or `subjectAltName` extension.
+**Public Key:** The key contained in the accepted `spki` identifier. The server MUST confirm that the key placed in the certificate is exactly the one that was verified.
 
-All other certificate fields and extensions (subject, validity period, key usage, extended key usage, etc.) are determined by CA policy and any applicable certificate profile selected for the order. This document does not mandate specific values for these fields; they are outside the scope of the proof-of-possession mechanism. When used together with the Certificate Profiles extension, the profile identifier in the order governs the composition of the remainder of the certificate. Clients that previously conveyed certificate extensions via the CSR's extensionRequest can express them through a certificate profile; this document does not define a mechanism for client-supplied arbitrary extensions.
+* For DER X.509 certificates, this is determined by a byte-for-byte comparison of the `SubjectPublicKeyInfo` octets.
+* For C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}, the server MUST verify that the CBOR-encoded `subjectPublicKey` represents the same key as the canonical DER SPKI in the identifier. Implementations SHOULD decode the parameters from both encodings and compare the underlying values (e.g., RSA modulus and exponent, EC curve and point, ML-KEM parameter set and key octets). Support for C509 is optional; implementations that do not support it are unaffected.
+
+**Identifiers:** The certificate identifiers authorized for this order. The `spki` identifier MUST NOT be encoded anywhere in the certificate, including its `subject` and `subjectAltName` extensions.
+
+**Other Fields and Extensions:** All remaining fields and extensions (e.g., subject, validity, key usage, extended key usage) are determined by CA policy and the certificate profile selected in the order, if any. This document does not specify their values. When a profile is used, the profile determines the construction of the rest of the certificate. Clients that previously conveyed extensions via the CSR `extensionRequest` attribute can express those extensions through a profile; this document does not define a mechanism for arbitrary client-supplied extensions.
 
 # Security Considerations {#security-considerations}
 
 ## Security Model and Threat Analysis {#security-model-and-threat-analysis}
 
-This section states the security guarantees of the `pop` authorization under the threat model below, then examines the deployment-specific combinations referenced in Sections 3.5 and 10.
+The `pop-01` challenge proves that the entity participating in this ACME transaction held the private key corresponding to the public key in the `spki` identifier at the moment the challenge completed. It does not prove control over any certificate identifier. Identifier control and key possession are independent authorizations; an order becomes `ready` only when both are valid.
 
-The `pop-01` challenge proves that an entity participating in the ACME transaction possessed, at challenge completion, the private key corresponding to the accepted `popKey`. It does not prove control of any certificate identifier. Identifier control and key possession are represented by separate authorizations: certificate-identifier authorizations validate the requested certificate identifiers, while the `pop` authorization validates possession of the certificate key. The order can become `ready` only when both kinds of authorization are valid.
+{{tab-3}} summarizes the security guarantees under this threat model.
 
-The following threat model defines the security guarantees provided by this design against attackers with different capabilities:
-
-| Attacker capability                                          | Security guarantee                                           |
-| ------------------------------------------------------------ | ------------------------------------------------------------ |
-| Holds identifier control, no certificate private key         | Cannot make `pop` authorization valid; cannot obtain certificate |
-| Holds certificate private key, no identifier control         | Cannot satisfy identifier authorization; cannot obtain certificate |
-| Can tamper with finalization-stage network traffic           | Cannot substitute public key; key is locked at order creation |
-| Can eavesdrop on all protocol traffic                        | Cannot forge PoP proof; cannot obtain KEM shared secret      |
-| Can trick the victim into signing a PoP response for an order | Challenge responses are authenticated by the account that created the order, so cross-account submission fails outer JWS verification; and the proof binds to that order's `newOrder_hash`, so a proof for the victim's own order cannot satisfy the attacker's order. |
+| Attacker capability | Security guarantee |
+| :--- | :--- |
+| Controls the identifier, but does not hold the certificate private key | Cannot make the `spki` authorization valid; cannot obtain a certificate. |
+| Holds the certificate private key, but does not control the identifier | Cannot satisfy certificate identifier authorizations; cannot obtain a certificate. |
+| Can tamper with the finalize traffic | Cannot substitute the key; the key was fixed when the order was created. |
+| Can read all protocol traffic | Cannot forge a proof; cannot obtain KEM shared secrets. |
+| Can induce a victim's signing device to sign a proof | Submission is authenticated by the account that created the order, preventing cross-account submission; the proof covers the order contents; a mismatch between the device-signed hash and the server's recorded order is detected. |
 {: #tab-3 title="Threat Model and Security Guarantees"}
 
-**Architectural Benefit: Eliminating Late-Binding and Semantic Inconsistency.** In the traditional CSR-based flow, the public key is declared at finalization time, after all authorizations are complete. This creates a semantic window: the order becomes `ready` based on authorizations that validate identifiers, but the certificate public key is not committed until the finalize request. An attacker who can intercept or influence the finalization step could, in principle, replace the client's CSR with one of their own containing a different public key, because the CSR is not cryptographically bound to the order at creation time.
+**Elimination of Late Binding.** In the CSR flow, the public key arrives at the finalize stage after all authorizations are complete. An order can become `ready` based on identifier validation while the key is still undetermined, meaning a party capable of influencing the finalize request could, in principle, substitute a different key. In this design, the key is part of the order's identifiers; there is no subsequent channel for another key to enter. This is not a flaw in {{!RFC8555}}: under its threat model, where the account key is uncompromised and the client environment is trusted, CSR substitution is not a protocol-layer attack. The value here is that the order, at the moment it becomes `ready`, is the complete specification of the certificate.
 
-The `pop` authorization design closes this window by binding the public key to the order at creation time, before the order becomes `ready`. The key is declared in the `newOrder` request and fixed once the `pop` authorization becomes `valid`; there is no CSR to substitute and no later swap point.
+**Transient Proof.** The challenge proves possession at the moment of completion, not throughout the certificate's lifetime. This is consistent with CSR-based issuance, where the self-signature is likewise evidence at submission time. Deployments requiring continuous assurance should use short-lived certificates or other operational means.
 
-This architectural improvement does not imply a security vulnerability in {{!RFC8555}}. In the standard ACME threat model, where the account key is assumed uncompromised and the client environment is trusted, CSR substitution is not exploitable as a protocol-level attack. The value of the `pop` design lies in making the order a complete specification of the certificate at the time it becomes `ready`, reducing the potential for semantic confusion.
+## Proxy MITM and Blind Signing {#proxy-mitm-and-blind-signing}
 
-In deployments where an untrusted proxy component sits between the ACME client and server, and that proxy has the ability to substitute messages, the `pop` authorization design eliminates the possibility of substituting the public key at finalization. This deployment-specific risk is not part of the standard ACME threat model {{!RFC8555}} but may be relevant to environments where proxies handle certificate requests.
+Deployments may place a proxy between the client and the server, or between the client and a signing device (e.g., a hardware token or secure element). The proxy holds the account key and assembles the `newOrder` request; the device holds the certificate private key and generates the proof.
 
-**Instantaneous nature of PoP.** The `pop-01` challenge proves possession of the private key at the time the challenge is completed. It does not guarantee continued possession throughout the certificate's validity period. This is consistent with the security model of CSR-based issuance, where the self-signature also only proves possession at the time of CSR submission. Deployments requiring ongoing assurance of key possession should consider short-lived certificates or other operational controls.
+A malicious proxy could attempt a **cross-order substitution attack**. Fresh challenge material prevents replay of an earlier proof, but the proxy can still request a fresh proof. The proxy creates a new order with its account, places the identifier it wishes to bind to the victim's key, and forwards that order's challenge to the device disguised as a renewal requested by the owner. Without order binding, the device proves possession without checking the order, and the server issues a certificate binding the unintended identifier to the victim's key.
 
-**STAR composition with KEM keys.** For a KEM certificate key combined with automatic renewal (STAR), the `pop-01` proof is validated only at bootstrap; subsequent certificates issued under the same order inherit that initial validation without any fresh proof of possession. This is consistent with {{!RFC8739}}, which reissues certificates from the initial CSR without re-running authorization. However, because a KEM proof is a challenge-response rather than a non-repudiable signature, servers SHOULD, for KEM-key STAR orders, bound the auto-renewal duration (e.g., via a conservative `end-date` and minimum `lifetime`) and SHOULD require a fresh `pop` authorization when a new order is created for the same key, to limit the exposure of an unverifiable issuance chain. This does not impose new requirements on CSR-based STAR orders, where the same property applies, but acknowledges the reduced auditability of KEM proofs during auto-renewal. Section 7.5 discusses the revocation and single-control-point implications of the KEM+STAR combination.
+**Eliminating the CSR Swap Window**: In the traditional CSR flow, a malicious proxy that holds the account key could submit a different CSR after authorizations are complete. By moving the PoP proof into the order via the `spki` authorization, this document eliminates the window where a proxy could swap out the CSR at finalization. Because the certificate key is declared at order creation and proven before issuance, there is no CSR left to swap.
 
-**Deployment-specific value of PoP.** The value of PoP varies by context: in a typical Web PKI flow, an attacker who can satisfy identifier validation can usually generate a fresh key pair, so PoP mainly prevents issuance of a key the requester cannot prove possession of; in device-attestation deployments, the `pop` authorization supplies that proof alongside the attestation authorization; and for KEM-only keys it is the only available proof, since the {{!RFC8555}} finalization self-signature does not exist.
-
-**Declarative-composable trust model.** As described in Section 1.5, the design makes the order the single authoritative source of client-declared certificate parameters and evaluates all verifications (identifier control, key possession, and optional attestation) before the order becomes `ready`. Because no finalization-time request can introduce new claims or alter verified ones, the attack surface associated with late-stage request processing is reduced and the security analysis of the issuance path is simplified.
+`newOrderHash` mitigates the blind-signing risk when the device or a component trusted by the key holder checks the order contents and hashes the same `raw_newOrder` octets. A signing device with a display SHOULD display the identifiers and public key covered by the order hash and SHOULD reject signing if they do not match the owner's request. A device that accepts only a digest from the proxy cannot detect the substitution.
 
 ## Cryptographic Binding {#cryptographic-binding}
 
-The proof input includes SHA-256(raw_newOrder). The proof therefore covers the requested `identifiers`, `popKey`, and every other order field as encoded by the client. The server maintains this binding through the authenticated `challenge -> authorization -> order -> account` relationship.
+Because the public key is declared as the `spki` identifier, the binding between the key and the authorization is structural rather than achieved through a separate cross-referencing field. The authorization inherently names the key it verifies.
 
-The strength of this transcript binding is bounded by the collision resistance of SHA-256, regardless of the security level of the certificate-key algorithm.
+The proof input additionally includes `SHA-256(raw_newOrder)`. This cryptographically binds the Proof-of-Possession (PoP) to the exact order context, covering the `spki` identifier, all certificate identifiers, and every other field as encoded by the client. The server maintains this binding through the authenticated challenge-to-authorization-to-order-to-account relationship.
+
+Two orders with identical payload octets have the same `newOrderHash`. Fresh challenge material (`popNonce` or the key derived from a fresh KEM encapsulation) and its association with the order distinguish their proofs.
 
 ## Nonce and KEM Key Management {#nonce-and-kem-key-management}
 
-The `popNonce` field MUST be exactly 32 bytes (256 bits of entropy) and MUST NOT be reused across challenges, providing a fixed-length concatenation boundary (Section 4.2). The server marks signature-mode proof material consumed and handles later proof submissions according to the lifecycle rules in Section 5.4.
+`popNonce` MUST be exactly 32 octets (256 bits of entropy) and MUST NOT be reused across challenges, giving the concatenation in Section 5.1 fixed-length boundaries. The server marks signature-mode material as consumed and handles subsequent submissions per Section 5.4.1.
 
-In KEM mode, the client and server MUST use the HKDF-SHA-256 parameters in Section 5.2 and MUST NOT use `shared_secret` directly as the HMAC key. The server MUST compare the submitted proof with the expected HMAC in constant time.
+In KEM mode, both parties MUST use the HKDF-SHA-256 parameters specified in Section 5.2 and MUST NOT use the `shared_secret` directly as an HMAC key. The server MUST compare the submitted proof in constant time.
 
-### KEM-Specific Security Requirements {#kem-specific-security-requirements}
-
-- **Constant-time implementation:** Server-side KEM encapsulation and proof verification MUST be implemented using constant-time cryptographic primitives to avoid timing side channels that could leak information about the shared secret or the private key.
-- **Minimal secret retention:** The server MUST NOT persist or log the raw KEM shared secret. Only the derived `mac_key` MAY be retained for the duration of the challenge, and MUST be destroyed immediately upon challenge termination.
-- **Freshness and uniqueness:** Each `pop-01` challenge for a KEM key MUST use a fresh invocation of ML-KEM.Encaps, generating a unique ephemeral secret and ciphertext. Ciphertexts MUST NOT be cached, reused across challenges, or shared between orders. This ensures that each derived `mac_key` is unique per challenge, limiting the impact of any single key compromise; the `newOrder_hash` binding (Section 5.5) independently prevents replay attacks across orders, as a proof computed for one order's hash cannot satisfy another order's challenge even if the ciphertext were reused.
-- **Server-side `mac_key` compromise:** The server stores only the derived `mac_key` during the challenge lifetime. If this `mac_key` is compromised while the challenge is still `pending` or `processing`, an attacker could generate a valid proof for that specific challenge, potentially leading to unauthorized issuance for that order. However, the per-challenge uniqueness of the `mac_key` ensures that compromise of one challenge does not affect others; immediate destruction upon challenge termination (as specified in Section 5.4) limits the window of exposure. Servers SHOULD protect the in-memory `mac_key` with the same security controls applied to other sensitive authentication material and SHOULD consider hardware-backed security mechanisms for high-value deployments. In STAR orders, this risk is limited to the bootstrap phase only, as no `mac_key` is retained for automatic renewals; a `mac_key` compromise therefore does not affect an already-established STAR renewal chain.
+**Server-side `mac_key` compromise.** The server holds only the derived `mac_key`, and only for the lifetime of the challenge. If this value is compromised, an attacker could construct a valid proof for that challenge and obtain issuance for the order. Challenge uniqueness limits the damage to a single challenge, and destruction at termination limits the time window. Servers SHOULD protect the in-memory `mac_key` with the same means used to protect other authentication material, and high-value deployments SHOULD consider hardware-backed protection. In STAR orders, the risk is confined to the bootstrap phase, since renewals do not retain `mac_key`.
 
 ## Algorithm and Key Rejection {#algorithm-and-key-rejection}
 
-The server MUST reject a `popKey` that it cannot parse or for which it does not implement the mapping required by Section 5. A server MAY also reject a syntactically valid key under CA policy. Both failures use `urn:ietf:params:acme:error:badPopKey`.
+A server MUST reject keys it cannot parse, or for which it has not implemented the applicable mapping in Section 5.1 or 5.2, using `urn:ietf:params:acme:error:badSpki`. A server MAY reject syntactically valid keys based on CA policy. Both rejections use `urn:ietf:params:acme:error:badSpki`.
 
-Rejection of an otherwise valid `popKey` for a reason unrelated to the key value itself (e.g., the account or request is not authorized for CSR-less issuance) uses `urn:ietf:params:acme:error:popKeyRejectedByPolicy` as defined in Section 3.2, step 5. The two error types are distinct: `badPopKey` indicates a problem with the key value itself (syntax, algorithm, parameters, or equivalence to the account key), whereas `popKeyRejectedByPolicy` indicates that the key is acceptable but its use is not permitted by CA policy.
+Rejections for reasons unrelated to the key itself (e.g., the account is not authorized for CSR-less issuance) use `urn:ietf:params:acme:error:spkiRejectedByPolicy`. The distinction is intentional: `badSpki` targets the key value (syntax, algorithm, parameters, or being identical to the account key), whereas `spkiRejectedByPolicy` targets a key that is acceptable but not permitted.
 
-**Algorithm identifier stability.** Section 5 defines the algorithm mappings implemented by this document. For an accepted order, the `popKey` and challenge `key` strings are equal, proof processing uses the algorithm identified by the decoded SPKI, and, for DER-encoded X.509 certificates, the issued certificate contains the same DER SPKI octets; for other certificate encodings, cryptographic equivalence is determined as specified in Section 6.2. The mappings are not an ACME-wide whitelist; a future algorithm mapping requires an extension specification.
+**Algorithm identifier stability.** For an accepted order, the identifier value and the key used for verification are the same octets, and processing follows the algorithm in the decoded SPKI. A DER X.509 certificate carries the identical SPKI octets; for other encodings, equivalence is determined per Section 6.3. The mapping in Section 5.1 is not an ACME-wide allowlist; adding a new mapping requires an extension specification.
 
 ## Revocation of KEM-Bound Certificates {#revocation-of-kem-bound-certificates}
 
-{{!RFC8555}}, Section 7.6 defines two authentication methods for revocation: the ACME account key, and the certificate's private key. For KEM-bound certificates, the certificate-private-key path is not available, as KEM keys cannot produce digital signatures.
+{{!RFC8555}}, Section 7.6 defines two methods for authenticating revocation: the ACME account key, and the certificate private key. For KEM-bound certificates, the second is unavailable because the key cannot sign.
 
-Deployments using KEM keys MUST therefore ensure the availability of the ACME account key for revocation operations. Loss of the account key leaves no in-protocol mechanism for revoking the certificate. Mitigations include:
+For ordinary certificates, the server MUST accept revocation by the issuing account or by an account holding authorizations for every identifier in the certificate ({{!RFC8555}}, Section 7.6).
 
-- Account-key recovery mechanisms provided by the ACME service provider.
-- Short-lived certificates to reduce the impact of unrevocable certificates; the interaction of short-lived certificates with KEM keys is discussed below.
-- Separate revocation channels (CRL, OCSP) operated by the CA independently of ACME.
-
-Combining KEM certificate keys with STAR {{!RFC8739}} concentrates the active control path on a single point: the ACME account key. STAR certificates cannot be explicitly revoked ({{!RFC8739}}, Section 5.2 defines the `autoRenewalRevocationNotSupported` error), and KEM keys cannot use the certificate-private-key revocation method of {{!RFC8555}}, Section 7.6. Cancellation of the STAR order via the account key is therefore the sole in-protocol mechanism to stop issuance after a key compromise. Deployments combining KEM keys with STAR MUST give the highest priority to securing and backing up the ACME account key, and SHOULD prefer short STAR `lifetime` values to bound the exposure window. Loss of the account key leaves automatic renewal running with a potentially compromised key until the order's `end-date`.
+Combining KEM keys with STAR {{!RFC8739}} concentrates control in the account key: STAR certificates cannot be explicitly revoked, a `revokeCert` request is rejected with `autoRenewalRevocationNotSupported` ({{!RFC8739}}, Sections 3.1.2 and 6.1), and the KEM key cannot use the certificate-key path. Canceling the `valid` STAR order via the account key is the only in-protocol means to stop issuance after a key compromise. Such deployments MUST prioritize the protection and backup of the account key, and SHOULD favor shorter STAR lifetimes to limit exposure. Account key loss can leave renewals continuing until the `end-date`.
 
 ## Relationship to Established PoP Security {#relationship-to-established-pop-security}
 
-The `pop-01` challenge builds on established IETF proof-of-possession work and provides guarantees appropriate for the ACME issuance context. Its security properties depend on the mode of operation. In particular:
+**For signature keys**, the proof is a digital signature over challenge material. It offers the same guarantees as a CSR self-signature: only the holder of the private key can generate it, and it can be verified by any third party.
 
-- **JWS payload processing {{!RFC7515}}:** To avoid JSON serialization ambiguities, the proof is bound to the exact octets obtained by Base64URL-decoding the JWS `payload` member of the "newOrder" request, before JSON parsing (see Section 5.5).
-- **PoP key semantics {{?RFC7800}} {{?RFC8747}}:** These RFCs formalize a PoP key bound to a security token. Here the public key carried in `popKey` and the `pop-01` challenge is a PoP key, and the ACME order is the binding context.
-- **OAuth 2.0 DPoP {{!RFC9449}}:** DPoP is an application-layer PoP mechanism for sender-constraining OAuth tokens. It provides an example of proof binding to a protocol context, although its state and replay models differ from this ACME challenge.
-- **CMP {{?RFC9810}}:** The Certificate Management Protocol likewise requires proof of possession of the certified key, illustrating that an ACME-native PoP mechanism serves a need common to PKI management protocols.
+**For KEM keys**, the proof is a MAC over the order digest using a key derived from the decapsulated secret. It demonstrates to the server that the client can decapsulate. It does not provide non-repudiation: the encapsulation is initiated by the server, and the server itself can compute the expected MAC. A client therefore cannot present this proof to a third party as evidence of key possession.
 
-**Signature key mode.** For signature keys, the proof is a digital signature over the challenge material. This provides security guarantees equivalent to the CSR self-signature mechanism of {{!RFC8555}}: only the private key holder can generate the proof, and the proof serves as evidence of possession that can be independently verified by third parties.
-
-**KEM key mode.** For KEM keys, the proof is a MAC derived from a shared secret obtained through decapsulation. This is a challenge-response proof that demonstrates to the server that the client possesses the private key, because only the client can decapsulate the ciphertext to derive the correct shared secret and MAC key. However, because the server originates the encapsulation and can compute the expected MAC independently, the proof does not provide non-repudiation: the client cannot present the proof to a third party as evidence of possession, as the server could have generated it itself.
-
-In the ACME issuance context, this distinction does not weaken security: the server is the relying party, and its goal is to verify before issuance that the requester holds the private key corresponding to the declared public key. A client that cannot decapsulate the ciphertext cannot produce the required MAC, and the proof is bound to the order context (`newOrder_hash`) and a fresh server-generated ciphertext, providing protection against replay and substitution. The server can, however, always compute a valid proof itself, so KEM-mode proofs provide no non-repudiation and cannot serve as third-party-verifiable evidence. Deployments that need auditable, externally verifiable proof of possession (e.g., publicly trusted CAs subject to regulatory audit) SHOULD prefer signature-capable certificate keys or a future extension for KEM-based signing proofs; where signature keys are not an option, CAs SHOULD evaluate whether logging the challenge-response exchange (ciphertext, submitted proof, timestamp) suffices for their internal audit trail, recognizing that such logs are not third-party-verifiable.
+In the ACME context, this does not weaken security. The server is the relying party, and its concern is to confirm that the requester holds the key before issuance. A client that cannot decapsulate cannot produce the MAC, and the proof is bound to the order hash and a fresh ciphertext. Deployments requiring externally verifiable proof of possession (e.g., audited public trust CAs) SHOULD prefer certificate keys capable of signing, or await a future extension for KEM signature proofs. Where a signing key is not feasible, a CA SHOULD assess whether logging the exchange (ciphertext, submitted proof, timestamp) satisfies its internal audit requirements, recognizing that such logs cannot be verified by third parties.
 
 ## Privacy Considerations {#privacy-considerations}
 
-The `popKey` field carries a public key intended for a certificate, but sending the same value in multiple orders permits those transactions to be correlated. A fresh key for each order reduces that correlation and can be preferable when the application does not require key continuity.
+The `spki` identifier carries the public key. Reusing the same value across multiple orders makes those transactions correlatable. Where key continuity is not required, using a new key per order reduces correlation and is preferable.
 
-Key reuse is nevertheless valid protocol behavior. Renewal, public key pinning, escrow, and pre-provisioned hardware keys can require the same key in multiple certificates or orders. While `popKey` may be reused across orders, each reuse requires a fresh `pop` authorization, challenge material, and proof, ensuring that each certificate issuance is independently verified.
+Key reuse remains valid. Renewal, pinning, escrow, and pre-provisioned hardware keys may require the same key across multiple certificates. Each reuse still requires a new authorization, new challenge material, and a new proof, so each issuance is independently verified.
 
-Servers SHOULD retain `popKey` and proof-related data only as long as needed for order processing, certificate issuance, security investigation, and applicable audit requirements.
+The `spki` identifier is long and structured and appears in order objects, authorization objects, and access logs. Servers SHOULD treat it as a key identifier rather than a name, SHOULD NOT log it at a level retained longer than necessary, and SHOULD retain the key and proof data only as long as required for order processing, issuance, security investigations, and auditing.
 
 # IANA Considerations {#iana-considerations}
 
 ## ACME Identifier Types Registry {#acme-identifier-types-registry}
 
-IANA is requested to add the following entry to the "ACME Identifier Types" registry (established by {{!RFC8555}}):
+IANA is requested to add the following entry to the "ACME Identifier Types" registry:
 
-| Label | Description                                                  | Reference     |
-| ----- | ------------------------------------------------------------ | ------------- |
-| pop   | Auxiliary identifier type requesting a dedicated proof-of-possession authorization. | this document |
+| Label | Description | Reference |
+| :--- | :--- | :--- |
+| `spki` | Auxiliary identifier type carrying the public key to be certified and requesting a dedicated PoP authorization. | This document |
 {: #tab-4 title="ACME Identifier Types Registry Entry"}
-
-`pop` is an auxiliary identifier type whose value is the empty string. It requests a dedicated proof-of-possession authorization and is not encoded in the issued certificate.
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
 
 ## ACME Validation Methods Registry {#acme-validation-methods-registry}
 
-IANA is requested to add the following entry to the "ACME Validation Methods" registry (defined in {{!RFC8555}}, Section 9.7.8):
+IANA is requested to add the following entry to the "ACME Validation Methods" registry:
 
-
-
-| Label  | Identifier Type | ACME | Reference     |
-| ------ | --------------- | ---- | ------------- |
-| pop-01 | pop             | Y    | this document |
+| Label | Identifier Type | ACME | Reference |
+| :--- | :--- | :--- | :--- |
+| `pop-01` | `spki` | Y | This document |
 {: #tab-5 title="ACME Validation Methods Registry Entry"}
-
-`pop-01` is used only in `pop` authorizations. It MUST NOT appear in certificate-identifier authorizations.
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
 
 ## ACME Directory Metadata Fields Registry {#acme-directory-metadata-fields-registry}
 
-IANA is requested to add the following entry to the "ACME Directory Metadata Fields" registry:
+IANA is requested to add the following entries to the "ACME Directory Metadata Fields" registry:
 
-| Field Name       | Field Type |  Reference    |
-| ---------------- | ---------- | ------------- |
-| popStarSupported | boolean    | this document |
-| popSupported     | boolean    | this document |
+| Field Name | Field Type | Reference |
+| :--- | :--- | :--- |
+| `popSupported` | boolean | This document |
+| `popStarSupported` | boolean | This document |
+| `popAutofinalizeSupported` | boolean | This document |
 {: #tab-6 title="ACME Directory Metadata Fields Registry Entries"}
-
-`popSupported` indicates support for the `pop` identifier type, the `pop-01` challenge type, and the `popKey` field. `popStarSupported` indicates whether the server supports using `pop` authorizations with STAR orders and for automatic renewals.
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
 
 ## ACME Error Types Registry {#acme-error-types-registry}
 
 IANA is requested to add the following entries to the "ACME Error Types" registry:
 
-| Type                   | Description                                                  | Reference     |
-| ---------------------- | ------------------------------------------------------------ | ------------- |
-| badPopKey              | The popKey value is malformed, contains an unsupported algorithm or invalid parameters, matches the account key, or exceeds length limits. | this document |
-| popKeyRejectedByPolicy | The popKey is syntactically and algorithmically valid but rejected by CA policy (e.g., insufficient key strength, account not authorized for CSR-less issuance). | this document |
-| badPoP                 | The submitted proof-of-possession cryptographic verification failed. | this document |
+| Type | Description | Reference |
+| :--- | :--- | :--- |
+| `badSpki` | The `spki` value does not conform to the canonical encoding, carries an unsupported algorithm, is identical to the account key, or exceeds server limits. | This document |
+| `spkiRejectedByPolicy` | The key is syntactically valid, but CSR-less issuance is not allowed for this account. | This document |
+| `badPoP` | The submitted proof-of-possession failed validation. | This document |
 {: #tab-7 title="ACME Error Types Registry Entries"}
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
-
-## ACME Order Object Fields Registry {#acme-order-object-fields-registry}
-
-IANA is requested to add the following entry to the "ACME Order Object Fields" registry (defined in {{!RFC8555}}, Section 9.7.2):
-
-| Field Name | Field Type | Configurable | Reference     |
-| ---------- | ---------- | ------------ | ------------- |
-| popKey     | string     | true         | this document |
-{: #tab-8 title="ACME Order Object Fields Registry Entry"}
-
-The `popKey` field is included in the `newOrder` request and echoed in the Order object. Its value is the Base64URL-encoded DER SubjectPublicKeyInfo of the key to be certified.
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
-
-## ACME Challenge Object Fields Registry {#acme-challenge-object-fields-registry}
-
-IANA is requested to add the following entries to the "ACME Challenge Object Fields" registry (defined in {{!RFC8555}}, Section 9.7.4):
-
-| Field Name           | Field Type | Reference     |
-| -------------------- | ---------- | ------------- |
-| key                  | string     | this document |
-| popNonce             | string     | this document |
-| challenge_ciphertext | string     | this document |
-{: #tab-9 title="ACME Challenge Object Fields Registry Entries"}
-
-The `key` field is REQUIRED in all `pop-01` challenges. The `popNonce` field is REQUIRED in signature-key mode. The `challenge_ciphertext` field is REQUIRED in KEM-key mode.
-
-The entry is registered under the "Specification Required" policy established by {{!RFC8555}} for this registry. The Change Controller is the IETF.
 
 # Implementation Considerations {#implementation-considerations}
 
 ## ACME Server (CA) {#acme-server-ca}
 
-### Obtaining and Storing `newOrder_hash` {#obtaining-and-storing-neworder-hash}
+**Obtaining and storing `newOrderHash`.** The server MUST retain the `raw_newOrder` octets, compute `newOrderHash` on them, and parse the request object from the same sequence of octets. It MUST NOT hash a re-serialized object (Section 5.5). It stores this hash with the order and retrieves it through the challenge-to-authorization-to-order relationship during validation.
 
-As defined in Section 2, the server MUST retain the `raw_newOrder` payload octets, compute `newOrder_hash = SHA-256(raw_newOrder)`, and parse that same sequence as the request object; it MUST NOT hash a re-serialized JSON object (Section 5.1, step 1). The server stores `newOrder_hash` as data of the created order; challenge validation obtains the order through the stored `challenge -> authorization -> order` relationship.
+A server that terminates TLS, or that uses a framework which normalizes whitespace or member ordering when parsing the payload, must capture the decoded payload octets before parsing. An implementation that loses the original octets here cannot validate this extension for any client whose serialization differs.
 
-### Storing and Validating `popKey` {#storing-and-validating-popkey}
+**Storing and indexing the key.** The server stores the `spki` identifier value with the order. Authorization lookups are answered by the authorization's own `identifier` field, so the value never needs to be reconstructed. Because the value is long (an ML-KEM-1024 key is about 1.6 KB before encoding), implementations SHOULD avoid storing it in structures designed for DNS names and SHOULD avoid logging it at a high verbosity level.
 
-The server-side requirements for receiving, validating, and storing `popKey` are specified in Section 3.2 and are not repeated here. In brief: the server verifies the request shape (Section 3.2, step 1), decodes and validates the DER SPKI against the Section 5 mapping and CA policy (steps 2-4), atomically stores `popKey` and `newOrder_hash` and creates exactly one `pop` authorization with one `pop-01` challenge (steps 6-10), and sets the challenge `key` to the accepted `popKey` string (step 11). For STAR orders, the retention and renewal-use requirements for the stored `popKey` are as specified in Section 3.2, step 6.
+The requirements for receiving, validating, and storing the key are in Section 3.3 and are not repeated here. For signature keys, generate a fresh 32-octet `popNonce` and retain the decoded octets only until Section 5.4.2 applies. For KEM keys, check the ciphertext length after encapsulation, retain only the `mac_key`, and compare proofs in constant time.
 
-Mode-specific proof material is handled as specified in Section 5: for signature keys, generate a fresh 32-byte `popNonce` and retain the decoded bytes only until the lifecycle rule in Section 5.4 applies; for KEM keys, check the ciphertext length after Encapsulate (Section 5.2), retain only `mac_key`, and compare proofs in constant time.
+**Public key comparison for account key exclusion.** When comparing the declared key with the account public key, the server MUST use the canonical DER SPKI of the account key as the baseline. Implementations should note that the same RSA modulus may carry extra leading zeros, EC points may appear in compressed or uncompressed form while SPKI uses the uncompressed form {{!RFC5480}}, and ML-KEM keys have only one encoding {{!RFC9935}}. Regardless of encoding differences, the server MUST reject keys that are cryptographically identical to the account key, which is what canonicalization makes checkable.
 
-### Public Key Comparison for Account Key Exclusion {#public-key-comparison-for-account-key-exclusion}
+**Rate limiting for KEM encapsulation.** Encapsulation is more expensive than signature verification for classical keys, and an attacker could create orders with KEM keys to consume resources. Servers SHOULD rate-limit `newOrder` requests carrying `spki` identifiers, especially for KEM key types, and SHOULD apply limits per account and per source address. They MAY reject KEM keys beyond a configured resource limit with `badSpki`.
 
-When comparing a `popKey` value against the account public key, servers MUST use the canonical DER SPKI encoding of the account key as the comparison baseline. Implementations should be aware that:
-
-- The same RSA modulus and exponent may be represented with different DER encodings (e.g., leading zero bytes in the modulus); canonical DER encoding requires the minimal number of bytes per {{X.690}}.
-- The same EC point may be represented in compressed or uncompressed form; SPKI uses the uncompressed form (0x04 prefix) as specified in {{!RFC5480}}.
-- The same ML-KEM key has a single canonical encoding as specified in {{!RFC9935}}.
-
-Servers MUST reject any `popKey` that is cryptographically identical to the account key, regardless of encoding differences, by performing the byte-for-byte comparison after canonicalization.
-
-### Rate Limiting for KEM Encapsulation {#rate-limiting-for-kem-encapsulation}
-
-KEM encapsulation (ML-KEM.Encaps) is computationally more expensive than signature verification for classical keys. An attacker could repeatedly create orders containing KEM `popKey` values to consume server resources.
-
-Servers SHOULD apply rate limiting to `newOrder` requests containing a `popKey`, particularly for KEM key types where encapsulation is computationally expensive. Rate limits SHOULD be applied per account and per IP address to prevent resource exhaustion attacks. Servers MAY also reject `popKey` values for KEM algorithms that exceed the server's configured resource limits, returning `urn:ietf:params:acme:error:badPopKey`.
-
-### Error Returns {#error-returns}
-
-For a well-formed proof that fails cryptographic verification, the server returns HTTP 200 with an updated `invalid` challenge object containing a `badPoP` error. A request-layer syntax failure returns a top-level `malformed` problem response.
+**Error returns.** For a well-formed proof that fails validation, the server returns HTTP 200 with the updated `invalid` challenge carrying the `badPoP` error. Syntactic failures at the request layer return a top-level `malformed` problem response.
 
 ## ACME Client {#acme-client}
 
-Before requesting CSR-less issuance, a client can check for `popSupported: true`. For a CSR-less request, the client:
+Before requesting CSR-less issuance, the client can check `popSupported`. For a CSR-less request, the client:
 
-1. Serializes the "newOrder" JSON object once, retains the resulting octets as `raw_newOrder`, and uses those same octets as the JWS payload.
-2. Includes exactly one `{ "type": "pop", "value": "" }` identifier together with `popKey` and at least one certificate identifier.
-3. After receiving the initial order, verifies that the echoed `popKey` string is unchanged, that the order retains exactly one `pop` identifier, and that exactly one authorization URL resolves to an authorization with that identifier.
-4. Verifies that this authorization contains exactly one `pop-01` challenge.
-5. Verifies that the `key` field of the `pop-01` challenge is byte-identical to the `popKey` string submitted in the `newOrder` request.
-6. Constructs the proof and submits it in an account-key-authenticated challenge JWS.
-7. Retrieves the order URL using POST-as-GET until the order becomes `ready`, before sending the finalize request.
+*   Serializes the `newOrder` object once, preserves its octets as `raw_newOrder`, and uses it as the JWS payload.
+*   Includes exactly one `spki` identifier carrying the canonical SPKI of its key, plus at least one certificate identifier.
+*   Upon receiving the order, locates the `spki` authorization by identifier object rather than position, verifies its identifier value is byte-identical to the one sent, and checks that it contains at least one `pop-01` challenge.
+*   Constructs the `proof` and `newOrderHash`, and submits both in an account-key-authenticated challenge JWS.
+*   Polls the order URL until the status is `ready`, `processing`, or `valid`, and sends a finalize request only when it observes `ready`. An `invalid` order ends the attempt.
 
 ### Fallback Behavior {#fallback-behavior}
 
-- **Pre-flight check:** Before creating an order, the client SHOULD check for `popSupported: true` in the directory metadata. If absent or false, the client MUST use the standard CSR flow.
-- **Hard failure fallback:** If the `newOrder` request is rejected with `unsupportedIdentifier`, the client MUST abandon the CSR-less attempt and create a new order using the CSR flow without the `pop` identifier.
-- **Inconsistent response fallback:** If the server returns an order that omits `popKey`, omits the `pop` identifier, or does not include exactly one `pop` authorization, the client MUST treat the CSR-less flow as rejected and fall back to CSR-based issuance.
-- **STAR capability fallback:** If the client intends to create a STAR order and the server does not advertise `popStarSupported: true`, the client MUST NOT include a `pop` identifier in that order, and SHOULD fall back to the CSR-based STAR flow.
+The CSR fallback rules below apply only when the client can construct a valid CSR with the requested key. Whenever fallback would be required for a KEM-only key or another key that cannot produce the CSR, the client MUST stop and report that CSR-less issuance is unavailable.
 
-For example, a client that does not see `popSupported: true` uses the standard CSR-based flow with only certificate identifiers:
+**Preflight.** Before creating an order, the client SHOULD check `popSupported` in the directory metadata. If absent or false, the client MUST use the standard CSR flow.
+
+**Rejection fallback.** If `newOrder` is rejected with `unsupportedIdentifier`, the client MUST abandon the CSR-less attempt and create a new order using the CSR flow.
+
+**Inconsistent response fallback.** If the returned order lacks the `spki` identifier, or has no authorization whose identifier matches the value it sent, the client MUST treat the CSR-less request as rejected and fall back to CSR-based issuance.
+
+**STAR capability fallback.** If the client intends to use a STAR order and the server does not advertise `popStarSupported`, the client MUST NOT include the `spki` identifier in that order and SHOULD fall back to the CSR-based STAR flow.
+
+For example, a client falling back to CSR uses the standard flow with only certificate identifiers:
 
 ~~~
 {
@@ -994,376 +792,206 @@ For example, a client that does not see `popSupported: true` uses the standard C
 }
 ~~~
 
-A server that receives an unsupported `pop` identifier rejects it with the existing `unsupportedIdentifier` error, as described in Section 3.2.
-
 ## Implementation Status {#implementation-status}
 
-At the time of publication, the authors are not aware of any public implementations of this specification. The authors welcome implementation feedback.
+*Note to the RFC Editor: Please remove this section before publication. This section follows the guidelines in {{?RFC7942}}.*
+
+The following experimental implementations include support for earlier drafts. The `popSupported` field alone does not identify the wire format.
+
+**TrustAsia ACME Test Server:**
+TrustAsia has deployed an experimental ACME test server for CSR-less issuance.
+
+*   **Supported Signature Keys:** RSA (PS256/PSS), ECDSA, and ML-DSA.
+*   **Supported KEM Keys:** ML-KEM-512, ML-KEM-768, and ML-KEM-1024 (experimental).
+*   **Features:** Independent identifier validation and `pop-01` proof of key possession. Supports finalize with an empty JSON object `{}` after all authorizations are valid. The issued certificate uses the validated public key and the authorized identifiers.
+*   **Test Endpoint:** <https://acme.mtc-test.trustasia.com/acme/v2/directory>
+
+**acme.sh Client (Experimental Branch):**
+An experimental implementation is available for the widely used `acme.sh` client via the `--acme-pop` flag, integrated into a dedicated feature branch.
+
+*   **Features:** Supports the `spki` identifier, order hash binding, and the CSR-less finalize flow.
+*   **Source Code:** <https://github.com/trustasia-com/acme.sh/tree/feat/acme-pop>
+
+The authors invite working group participants to test these implementations and provide interoperability feedback to the ACME mailing list.
 
 # Examples {#examples}
 
 ## Signature Key with DNS Identifier {#signature-key-with-dns-identifier}
 
-The client controls `example.com` and has a P-256 certificate key. The server advertises `popSupported: true`.
+A client controls `example.com` and holds a P-256 certificate key. The server advertises `popSupported`.
 
-Step 1: Create the order.
+**Step 1: Create Order**
 
-~~~
-{
-  "identifiers": [
-    {"type":"dns","value":"example.com"},
-    {"type":"pop","value":""}
-  ],
-  "popKey":"<base64url(spki_bytes)>"
-}
-~~~
-
-The HTTP entity is an account-key-authenticated JWS.
-
-Step 2: Retrieve the order and its two authorizations.
+The client sends an account-key-authenticated JWS with the following decoded payload:
 
 ~~~
 {
-  "status": "pending",
-  "expires": "2026-09-30T00:00:00Z",
   "identifiers": [
     { "type": "dns", "value": "example.com" },
-    { "type": "pop", "value": "" }
-  ],
-  "authorizations": [
-    "https://acme.example.com/acme/authz/dnsAuthz",
-    "https://acme.example.com/acme/authz/popAuthz"
-  ],
-  "popKey": "<base64url(spki_bytes)>",
-  "finalize": "https://acme.example.com/acme/order/xyz/finalize"
+    { "type": "spki", "value": "<base64url(spki-1)>" }
+  ]
 }
 ~~~
 
-The DNS authorization contains normal challenge alternatives. The `pop` authorization contains only `pop-01`:
+The client preserves the raw payload octets as `raw_newOrder`. The value of `spki-1` is the Base64URL encoding of the canonical DER SubjectPublicKeyInfo.
+
+**Step 2: Retrieve Order and Authorizations**
+
+The server returns an order object with `status: "pending"`. The client locates the `spki` authorization by matching its `identifier` object, which contains a `pop-01` challenge:
 
 ~~~
 {
   "status": "pending",
-  "identifier": { "type": "pop", "value": "" },
-  "challenges": [{
-    "type": "pop-01",
-    "url": "https://acme.example.com/acme/chall/pop789",
-    "status": "pending",
-    "key": "<base64url(spki_bytes)>",
-    "popNonce": "<base64url(32 random bytes)>"
-  }]
+  "identifier": { "type": "spki", "value": "<base64url(spki-1)>" },
+  "challenges": [
+    {
+      "type": "pop-01",
+      "url": "https://acme.example.com/acme/chall/pop789",
+      "status": "pending",
+      "token": "LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0",
+      "popNonce": "<base64url(32 random octets)>"
+    }
+  ]
 }
 ~~~
 
-Step 3: Complete each authorization.
+**Step 3: Complete Authorizations**
 
-The client completes one offered DNS challenge. For the `pop` authorization, it computes:
+The client completes one of the DNS challenges. For the `spki` authorization, it computes:
 
 ~~~
 newOrder_hash = SHA-256(raw_newOrder)
-popNonce_bytes = base64url-decode(popNonce)
-to_sign = "ACME-pop-01-sig v1:" || popNonce_bytes || newOrder_hash
+popNonce_octets = base64url-decode(popNonce)
+to_sign = "ACME-pop-01-sig v1:" || popNonce_octets || newOrder_hash
 proof = base64url(ECDSA-Sign-P1363(private_key, to_sign))
+newOrderHash = base64url(newOrder_hash)
 ~~~
 
-It submits the proof to `/acme/chall/pop789`.
-
-Step 4: Finalize without a CSR.
+The client submits both values to the challenge URL:
 
 ~~~
-POST /acme/order/xyz/finalize HTTP/1.1
-Host: acme.example.com
-Content-Type: application/jose+json
-
 {
-  "protected": "<base64url(protected-header)>",
-  "payload": "e30",
-  "signature": "<base64url(account-key-signature)>"
+  "proof": "<base64url signature>",
+  "newOrderHash": "<base64url hash>"
 }
 ~~~
 
-When the order becomes `valid`, the certificate URL is returned.
+**Step 4: Finalize**
+
+Once both authorizations are `valid`, the order enters ready. The client sends a finalize request with an empty JSON object payload (`e30` in Base64URL):
+
+~~~
+{}
+~~~
+
+The server issues the certificate and the client polls the order URL until valid.
 
 ## KEM Key with Device Attestation {#kem-key-with-device-attestation}
 
-An IoT device has an ML-KEM-768 certificate key and a permanent identifier `ABCDEF123456`, using the `permanent-identifier` identifier type defined in {{I-D.ietf-acme-device-attest}}. The order request is as follows:
+An IoT device holds an ML-KEM-768 certificate key and a permanent identifier `ABCDEF123456`, using the identifier type defined in {{I-D.ietf-acme-device-attest}}.
+
+**Step 1: Create Order**
 
 ~~~
 {
-  "identifiers": [{
-    "type":"permanent-identifier",
-    "value":"ABCDEF123456"
-  }, {
-    "type":"pop",
-    "value":""
-  }],
-  "popKey":"<base64url(ml-kem-768-spki)>"
+  "identifiers": [
+    { "type": "permanent-identifier", "value": "ABCDEF123456" },
+    { "type": "spki", "value": "<base64url(ml-kem-768-spki)>" }
+  ]
 }
 ~~~
 
-The order contains separate device-attestation and `pop` authorizations. The `pop` authorization contains:
+**Step 2: Retrieve Order and Authorizations**
+
+The order has independent device attestation and spki authorizations. The spki authorization carries a `pop-01` challenge with a ciphertext:
 
 ~~~
 {
   "status": "pending",
-  "identifier": { "type": "pop", "value": "" },
-  "challenges": [{
-    "type": "pop-01",
-    "url": "https://acme.example.com/acme/chall/pop890",
-    "status": "pending",
-    "key": "<base64url(ml-kem-768-spki)>",
-    "challenge_ciphertext": "<base64url(ml-kem-768-ciphertext)>"
-  }]
+  "identifier": {
+    "type": "spki",
+    "value": "<base64url(ml-kem-768-spki)>"
+  },
+  "challenges": [
+    {
+      "type": "pop-01",
+      "url": "https://acme.example.com/acme/chall/pop890",
+      "status": "pending",
+      "token": "Rg5dV14Gh1Q9pXb2nCwLr8yK7mZ4tS6vH3aJ1uE0oNw",
+      "challenge_ciphertext": "<base64url(ml-kem-768-ciphertext)>"
+    }
+  ]
 }
 ~~~
 
-The client computes the KEM proof:
+**Step 3: Complete Authorizations**
+
+The client completes the device attestation challenge using a format that binds its ML-KEM-768 key to the device identifier. For the `spki` authorization, it computes the proof:
 
 ~~~
 ct = base64url-decode(challenge_ciphertext)
-shared_secret = ML-KEM-768.Decapsulate(private_key, ct)
+shared_secret = ML-KEM-768.Decaps(private_key, ct)
 prk = HKDF-Extract[SHA-256](salt, IKM = shared_secret)
 mac_key = HKDF-Expand[SHA-256](prk,
           info = ASCII("ACME-pop-01-KEM v1"), L = 32)
 newOrder_hash = SHA-256(raw_newOrder)
 proof = base64url(HMAC-SHA-256(mac_key, newOrder_hash))
+newOrderHash = base64url(newOrder_hash)
 ~~~
 
-*salt uses the default all-zero salt per {{!RFC5869}}, Section 2.2.*
+(The salt is the default all-zero salt from {{!RFC5869}}, Section 2.2.)
 
-Once both the device-attestation and `pop` authorizations are valid, the order becomes `ready`. The client finalizes with an empty object.
+The client submits the `proof` and `newOrderHash` to the challenge URL.
 
+**Step 4: Finalize**
 
-## Complete IoT Certificate Automation Stack (Informative) {#complete-iot-certificate-automation-stack-informative}
-
-This example shows how the CSR-less flow combines with device attestation and C509 for constrained IoT devices: `device-attest-01` establishes device identity and trusted state, `pop-01` proves possession of the certificate private key, and C509 delivers the certificate in compact CBOR. Device attestation details are defined in {{I-D.ietf-acme-device-attest}}; the C509 public key equivalence check is specified in Section 6.2. Client preferences such as `preferredCertificateFormat`, `c509Supported`, and `c509CertificateTypes` are illustrative and not defined as normative fields by this document.
-
-A constrained IoT device with an ML-KEM-768 key and a hardware trust anchor (e.g., TPM 2.0) requests a certificate for `sensor.example.com`. The flow follows Section 10.2 for the two authorizations, with C509 as the delivery format:
-
-1. The client sends `newOrder` with a `permanent-identifier` and a `pop` identifier plus a `popKey` carrying the ML-KEM-768 SPKI.
-2. The server creates a device-attestation authorization and a `pop` authorization.
-3. The client completes `device-attest-01` with hardware attestation evidence (the challenge mechanics are defined in {{I-D.ietf-acme-device-attest}}).
-4. The client completes the `pop-01` challenge as in Section 10.2.
-5. When both authorizations are `valid`, the order becomes `ready`; the client finalizes with an empty object.
-6. The server issues the certificate in C509 format, verifying that the CBOR-encoded subjectPublicKey is cryptographically equivalent to the validated `popKey` (Section 6.2). The certificate is returned with `Content-Type: application/cose-c509`.
-
-The two authorizations are independent and may be completed in any order; the order becomes `ready` only when both are `valid`, forming the trust statement "a trusted device holding this certificate key." If the device has no attestation support, the client omits `permanent-identifier` and uses a DNS identifier instead; if the server does not support C509, the certificate is returned in DER format. The `pop` authorization is the common proof-of-possession mechanism in both cases.
-
-When combined with STAR, the device requests a STAR order with a `popKey`/`pop` pair at bootstrap, and the CA automatically renews the C509 certificate from the validated `popKey` within the STAR order's lifetime without re-running the `pop-01` challenge (Section 3.5). This provides the CSR-less equivalent of {{!RFC8739}}'s auto-renewal for C509 deployments; the ACME account key is the sole in-protocol mechanism for stopping the renewal sequence (Section 7.5). Section 10.4 provides the complete STAR bootstrap flow for the CSR-less case.
-
-
-## STAR Bootstrap with CSR-less Flow (Informative) {#star-bootstrap-with-csr-less-flow-informative}
-
-This example illustrates how a client uses the `pop` authorization to bootstrap a STAR order {{!RFC8739}}, Section 2.1. The combination rules are specified in Section 3.5; this section focuses on the STAR-specific flow.
-
-**Step 0: Discover capability.**
-
-Before creating the order, the client checks that the server advertises `popSupported: true` (this document) and `auto-renewal` support in its directory metadata, as specified in Section 3.4.1.
-
-**Step 1: Client creates a STAR order.**
-
-The client includes an `auto-renewal` object in the `newOrder` request alongside the `popKey` and `pop` identifier.
+After both authorizations are `valid`, the order enters `ready`. The client submits {} to the finalize URL, and the server issues the certificate.
 
 ~~~
-{
-  "identifiers": [
-    { "type": "dns", "value": "example.com" },
-    { "type": "pop", "value": "" }
-  ],
-  "popKey": "<base64url(DER-encoded SPKI)>",
-  "auto-renewal": {
-    "end-date": "2027-08-30T00:00:00Z",
-    "lifetime": 86400
-  }
-}
+{}
 ~~~
-
-The `auto-renewal` object syntax is defined in {{!RFC8739}}, Section 3.1.1; `end-date` and `lifetime` are required.
-
-**Step 2: Server processes the order.**
-
-The server processes the request as described in Section 3.2, creating both the identifier authorization (e.g., DNS) and the `pop` authorization. The server MAY adjust the auto-renewal values according to its local policy ({{!RFC8739}}, Section 3.1.1); the returned Order object includes the echoed `popKey` and the server-accepted `auto-renewal` object:
-
-~~~
-{
-  "status": "pending",
-  "expires": "2027-08-30T00:00:00Z",
-  "identifiers": [
-    { "type": "dns", "value": "example.com" },
-    { "type": "pop", "value": "" }
-  ],
-  "authorizations": [
-    "https://acme.example.com/acme/authz/dns-abc123",
-    "https://acme.example.com/acme/authz/pop-def456"
-  ],
-  "popKey": "<base64url(DER-encoded SPKI)>",
-  "auto-renewal": {
-    "end-date": "2027-08-30T00:00:00Z",
-    "lifetime": 86400
-  },
-  "finalize": "https://acme.example.com/acme/order/xyz/finalize"
-}
-~~~
-
-**Step 3: Complete the authorizations.**
-
-The client completes the identifier authorization (e.g., via `dns-01`) and the `pop-01` challenge as shown in Sections 10.1 and 10.2. Both authorizations MUST reach the `valid` state before the order becomes `ready`.
-
-**Step 4: Finalize the bootstrap.**
-
-Once the order is `ready`, the client sends an empty JSON object to the finalize endpoint, as specified in Section 6.1:
-
-~~~
-POST /acme/order/xyz/finalize HTTP/1.1
-Host: acme.example.com
-Content-Type: application/jose+json
-
-{
-  "protected": "<base64url(protected-header)>",
-  "payload": "e30",
-  "signature": "<base64url(account-key-signature)>"
-}
-~~~
-
-Once the order is `valid`, the client obtains the (rolling) STAR certificate from the `star-certificate` URL as defined in {{!RFC8739}}, Section 3.3. Automatic renewals are governed by the rules in Section 3.5; no new `pop-01` challenge is required.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 --- back
 
 {:appendix}
 # Design Decisions and Alternatives Considered {#appendix-a}
 
-This appendix documents the design decisions made in this document and the alternatives that were considered but not adopted. It is provided for informational purposes to help the Working Group understand the rationale behind the chosen design.
-
-## Comparison with CSR-based Issuance {#comparison-with-csr-based-issuance}
-
-The following table summarizes the key differences between the traditional CSR-based issuance flow and the `pop` authorization flow defined in this document:
-
-
-| Dimension                      | CSR-based Flow                      | `pop` Authorization Flow             |
-| ------------------------------ | ----------------------------------- | ------------------------------------ |
-| Public key submission          | In CSR at finalization              | In `newOrder` as `popKey`            |
-| Proof of possession            | CSR self-signature                  | `pop-01` challenge                   |
-| Binding time                   | Finalization                        | Authorization phase                  |
-| Substitution attack surface    | CSR can be replaced at finalization | None (key fixed at order creation)   |
-| Supported key types            | Signature-capable only              | All types (signature + KEM)          |
-| PKCS#10 CSR ASN.1/DER encoding | Required                            | Eliminated (popKey remains DER SPKI) |
-{: #tab-10 title="Comparison with CSR-based Issuance"}
-
-## Historical Context: Why CSR Was Chosen and Why It Is No Longer Necessary {#historical-context-why-csr-was-chosen-and-why-it-is-no-longer-necessary}
-
-ACME's original requirement for a PKCS#10 CSR at finalization was driven by three pragmatic considerations in 2015: concern about CA/Browser Forum Baseline Requirements mandating CSRs, compatibility with existing PKI toolchains and HSM workflows, and the convenience of using the CSR's self-signature as proof of possession.
-
-All three rationales have since eroded. The CA/Browser Forum Baseline Requirements do not mandate PKCS#10 CSRs for certificate issuance; they require validation of domain control and proof of possession, which other mechanisms can satisfy. ACME is now the Web PKI automation standard, so backward compatibility with legacy CSR workflows matters less. Post-quantum KEM keys cannot produce self-signatures, and the CSR-based PoP leaves a semantic window: the public key is not bound to the order until finalization, a property that matters in deployments with untrusted proxy components (see Section 7.1).
-
-The `pop` authorization design addresses this longstanding constraint by replacing the CSR-based PoP with an ACME-native mechanism aligned with the principle that the order is the authoritative source of client-declared certificate parameters.
-
-## The Two Paths for PoP and Why Order-Level PoP Was Rejected {#the-two-paths-for-pop-and-why-order-level-pop-was-rejected}
-
-During the development of this document, a key architectural question was whether proof-of-possession should be modeled as a new authorization type or as an order-level condition verified at finalization. In WG discussion, Ilari Liusvaara observed that two paths existed for implementing PoP in ACME:
-
-- **(a) New identifier type with dedicated authorization:** This approach reuses the existing ACME authorization state machine. The `pop` identifier requests a dedicated authorization whose sole challenge is `pop-01`. The order becomes `ready` only after all authorizations, including the `pop` authorization, are `valid`.
-- **(b) Public key as an order field:** This approach adds `popKey` and a PoP challenge URL directly to the order object. The PoP proof is submitted at finalization, alongside or instead of a CSR.
-
-The Working Group consensus favored path (a) for several reasons. It preserves the OR-semantics of existing identifier authorizations, avoids a new class of order-level wait condition, and leaves a clean integration path for future extensions. It also eliminates the late-binding semantic window that remains open in path (b) and in the traditional CSR flow, because the PoP proof must complete before the order becomes `ready`; that window matters in deployments with untrusted proxy components (see Section 7.1).
-
-Two order-level variants of path (b) were discussed and rejected:
-
-- **Order-level field without authorization:** adding a `popState` field to the order object to track PoP status. This would bypass the standard ACME authorization state machine, require special-case logic in order processing, and force clients to handle PoP differently from other verifications, increasing implementation complexity.
-- **Order-level PoP verified at finalization:** adding a `keyPopNonce` field to the order and requiring the client to submit the PoP proof at finalization. When the order transitions to `ready`, the server has not yet verified that the client possesses the private key corresponding to the declared public key; `ready` therefore loses its semantic meaning that all verifications required for issuance have been completed. The temporal separation creates a window in which the binding between the declared public key and the proof of possession could be subverted. While the protocol could be specified to prevent direct replacement of the public key at finalization, this does not eliminate the underlying architectural weakness.
-
-The `pop` authorization design avoids both issues: all verifications, including proof-of-possession, are completed before the order becomes `ready`, preserving the semantic meaning of the `ready` state. The client experience remains uniform, as all verifications are represented as authorizations.
+This appendix records the design trade-offs behind this document and the alternatives that were considered but not adopted.
 
 ## Why a Dedicated Authorization, Not a Challenge Attached to Certificate-Identifier Authorizations? {#why-a-dedicated-authorization-not-a-challenge-attached-to-certificate-identifier-authorizations}
 
-The design of attaching a PoP challenge to each identifier authorization was considered and rejected for the following reasons:
+Attaching the PoP challenge to each certificate identifier authorization was considered and rejected. ACME authorizations have OR semantics: any single challenge succeeding makes the authorization valid. A PoP challenge attached there would require AND semantics, changing how existing authorizations are processed. Furthermore, an order with N identifiers would require N PoP challenges for a single key, and mixing identifier control with key possession would obscure the distinction between two independent security properties.
 
-- **OR-semantics violation:** ACME authorizations have OR-semantics (any one challenge succeeds -> authorization valid). A PoP challenge attached to an identifier authorization would require AND-semantics (identifier challenge AND PoP challenge) to achieve the desired security property. This would fundamentally change the semantics of existing authorization processing.
-- **Multi-identifier inefficiency:** An order with N identifiers would require N separate PoP challenges, each proving the same private key possession. This is inefficient and scales poorly.
-- **Semantic confusion:** Mixing identifier control validation and private key possession proof in the same authorization conflates two logically independent concerns.
+## Why the Key is the Identifier Value {#why-the-key-is-the-identifier-value}
 
-## Why the `pop` Identifier Value Is the Empty String {#why-the-pop-identifier-value-is-the-empty-string}
+Carrying the key in the identifier value eliminates the need for pairing rules between two request members, validation rules for each half, and positional mapping between the `identifiers` and `authorizations` arrays. The identifier's existence is the request; the authorization is derived from it. The challenge no longer needs to repeat the key. The trade-off is a long identifier value (Section 9.1) and the need to define a canonical encoding (Section 3.2).
 
-The `pop` identifier's value is the empty string to explicitly indicate that it is not a certificate identifier. This avoids any confusion with DNS names, email addresses, or other identifiers that could appear in the issued certificate. An empty value is also consistent with the precedent set by {{I-D.ietf-acme-rats}} for auxiliary identifiers that do not represent a certificate identity.
+## Why `newOrderHash` is Necessary {#why-neworderhash-is-necessary}
 
-## `popKey` Encoding and Future Evolution {#popkey-encoding-and-future-evolution}
+Without a CSR, a malicious ACME client (or proxy) could trick a signing device into signing a `pop-01` challenge for an unintended domain, or swap the order context between orders. In the traditional CSR flow, the CSR signature covers the identifiers in the CSR. In the CSR-less flow, the proof covers `newOrderHash`. When the key holder checks the order contents as described in Section 7.2, the proxy cannot use that proof for a different set of requested identifiers.
 
-The `popKey` field is defined as a DER-encoded SubjectPublicKeyInfo (SPKI) {{!RFC5280}}, while the document's secondary motivation is to reduce encoding complexity for constrained clients. This tension is deliberate: a pragmatic tradeoff between cryptographic consistency and ecosystem compatibility.
+## Why Autofinalize is Optional {#why-autofinalize-is-optional}
 
-**Current Design Choice: DER SPKI**
+Because the `spki` identifier fully defines the public key at `newOrder` time, the `finalize` payload carries no information. The transition from `ready` to `processing` is therefore a routine step the server can perform on its own. Autofinalize allows the server to skip this empty round-trip. A server that advertises autofinalize may still wait for an explicit finalize request.
 
-The decision to use DER SPKI for `popKey` is based on the following considerations:
+## Key Encoding and Future Evolution {#key-encoding-and-future-evolution}
 
-1. **Certificate Format Compatibility:** The X.509 certificates issued by the ACME server contain the public key in DER SPKI format. Accepting the public key in the same format from the client allows the server to use it directly for certificate issuance, avoiding error-prone format conversions that could introduce security vulnerabilities.
-2. **Ecosystem Compatibility:** The DER SPKI format is the standard public key representation for interactions with HSMs, PKCS#11 tokens, and existing CA software. Requiring clients to submit public keys in this format maximizes interoperability with existing PKI infrastructure.
-3. **Scope of "ASN.1-Free":** The "ASN.1-free" claim in this document is scoped to the certificate request process: the client no longer needs to construct a full PKCS#10 CSR with its associated ASN.1 structures and signing logic. The SPKI encoding of the public key remains necessary for compatibility with the X.509 certificate format and existing PKI toolchains. This distinction is reflected in the revised Abstract and Section 1.1.
-4. **C509 Interoperability:** For C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}, the server MUST verify cryptographic equivalence between the DER-encoded `popKey` and the CBOR-encoded key in the issued certificate, rather than requiring byte-for-byte identity (see Section 6.2). This ensures compatibility with constrained environments while maintaining a single public key declaration format.
+The key is carried as a DER SubjectPublicKeyInfo, even though one motivation for this extension is to reduce encoding work for constrained clients. This tension is intentional: X.509 certificates carry keys in DER SPKI, and receiving them in the same form avoids error-prone conversions. The "no ASN.1" claim is limited to the certificate request: the client no longer constructs a PKCS#10 with complete structure and signing logic. For C509, the server checks cryptographic equivalence rather than byte identity (Section 6.3).
 
-**Future Evolution: Alternative Public Key Encodings**
-
-The current design is not intended to be the final word on public key encodings for CSR-less ACME. As the ecosystem evolves and deployment experience with non-DER formats matures, future revisions or extensions could consider alternative encodings:
-
-1. **JWK Support:** Accepting JSON Web Key (JWK) format for `popKey` would align with the JOSE ecosystem used elsewhere in ACME {{!RFC7515}} and eliminate ASN.1/DER processing for clients that already handle JWK. The server would need to convert JWK to DER SPKI before certificate issuance. This would particularly benefit clients in JavaScript environments or those already integrating with OAuth/OpenID Connect workflows.
-2. **C509 Native CBOR Encoding:** For deployments exclusively using C509 certificates {{I-D.ietf-cose-cbor-encoded-cert}}, accepting the C509 CBOR encoding of the public key directly would enable a fully CBOR-native issuance path. This would require the server to understand C509's optimized public key representations (e.g., compressed EC points, CBOR-encoded RSA parameters). Such an extension would eliminate the final remaining ASN.1/DER dependency for C509-only deployments, creating a truly end-to-end CBOR-based certificate issuance flow.
-
-These alternatives are not adopted in this document due to the additional server-side complexity, the need for widespread implementation experience, and the current lack of deployment data. The Working Group may consider them in future extensions once the ecosystem has matured and deployment experience with C509 and other non-DER formats has been gained. Any such extension must define unambiguous conversion rules between the alternative encoding and the DER SPKI format required for X.509 certificate issuance.
-
+Future work might consider accepting JSON Web Keys (JWK) to align with the JOSE ecosystem, or accepting the native C509 CBOR encoding for a fully CBOR-native path. Neither is adopted here due to added server complexity and lack of deployment experience. Any future extension must define unambiguous conversion rules to and from the DER SPKI form used for X.509 issuance.
 
 {:appendix}
-# Document Revision History (Informative) {#document-revision-history-informative}
+# Document Revision History {#document-revision-history-informative}
 
-**draft-geng-acme-public-key-00:** Initial publication. Introduced the concept of a public key challenge as an alternative to CSR-based finalization.  Proposed multiple challenge variants bound to different identifier types.
+**draft-ietf-acme-pop-00**: Initial architecture redesign. Established PoP as a dedicated authorization, with one `pop-01` challenge per order, bound to the order and not reusable across orders. Added composition rules for STAR, C509, profiles, device attestation, and RATS, along with security analysis for KEM/STAR combinations.
 
-**draft-geng-acme-public-key-01:** Minor editorial refinements. Clarified scope and relationship with existing ACME challenge types.
+**draft-ietf-acme-pop-01**: Editorial and normative refinements in preparation for WGLC. Corrected IANA registrations, clarified the distinction between `unsupportedIdentifier` and `malformed`, added `popStarSupported`, and expanded the client fallback behavior.
 
-**draft-geng-acme-public-key-02:** Refined challenge attachment model. Addressed early feedback on identifier binding semantics.
-
-**draft-geng-acme-public-key-03:** Structural reorganization of challenge object fields. Improved alignment with RFC8555 terminology.
-
-**draft-geng-acme-public-key-04:** Expanded challenge variants to six distinct types covering both PoP and identifier control validation. Introduced the pk_binding object in newOrder request.  First draft to reference public key identity authentication protocols.  Last combined version before functional split per IETF 125 feedback.
-
-**draft-geng-acme-public-key-05:** Functional split: "pk-01" now focuses exclusively on proof-of-possession.  Identifier control validation moved to draft-geng-acme-idp-01.  Challenge consolidation into single pk-01 challenge.  Introduced pop_mode negotiation and ALPN identifier acme-pk/1.
-
-**draft-geng-acme-public-key-06:** Refined pop_mode semantics. Added comprehensive security considerations. Introduced initial KEM key support framework. WG adoption call issued (April 2026) did not pass due to architectural concerns regarding challenge semantics and insufficient community support.
-
-**draft-geng-acme-public-key-07:** Removed `pop_mode`. "pk-01" became exclusively a proof-of-possession challenge.  Added `popKeyAccepted` and `popSupported` fields.  Established IANA "ACME PoP Key Algorithms" registry.  Added KEM revocation guidance.
-
-
-**draft-geng-acme-pop-00:** Complete architectural redesign: PoP becomes a dedicated `pop` authorization (one `pop-01` challenge per order). `pop` authorizations are order-bound and non-reusable. Added composition rules for STAR, C509, profiles, device attestation, RATS, and composite KEM keys. Expanded security analysis for KEM+STAR and KEM non-repudiation.
-
-**draft-geng-acme-pop-01:** Editorial and normative refinements in preparation for WGLC. Corrected the IANA registrations and replaced `unsupportedIdentifier` with `malformed` where the server supports the identifier type but not the specific context. Added the `popStarSupported` directory field and clarified STAR discovery, added ML-DSA/SLH-DSA context-string guidance, and expanded client fallback behavior. Fixed reference hygiene and other minor editorial corrections.
+**draft-ietf-acme-pop-02**: Architectural revision of the request model. Replaced the `pop` identifier and `popKey` field with a single `spki` identifier type whose value is the canonical SubjectPublicKeyInfo. Removed the challenge's `key` field, as the authorization identifier already carries the key. Removed the positional mapping between `identifiers` and `authorizations`, requiring clients to match authorizations by identifier value. Allowed multiple challenges in an `spki` authorization and restored the standard authorization state machine (including client-initiated deactivation). Added the mandatory `newOrderHash` member to the challenge response and the corresponding proxy MITM threat model. Introduced the optional `popAutofinalizeSupported` capability and the associated `ready` to `processing` transition.
 
 # Acknowledgments {#acknowledgments}
 {:numbered="false"}
 
-This document has benefited from discussion, review, and constructive feedback throughout its development, beginning with the initial discussion of the public-key challenge on the ACME mailing list. The authors thank Mike Ounsworth for challenging the original threat model and encouraging the authors to focus the document on its core use cases; Aaron Gable for highlighting the value of a public-key identifier for CSR-less finalization and KEM keys, and for encouraging a focused treatment of the public-key identifier and challenge; and Ilari Liusvaara for early protocol feedback and analysis of alternative designs.
+This document has benefited from discussion and review throughout its development, beginning with the initial public-key challenge discussion on the ACME mailing list.  The authors thank Mike Ounsworth for challenging the original threat model and for pressing the document toward its core use cases; Aaron Gable for highlighting the value of a public-key identifier for CSR-less finalization and KEM keys; and Ilari Liusvaara for early protocol feedback, for the analysis of alternative designs, and for the suggestions that led to the autofinalize option and the order-hash binding.
 
-The authors also thank John Gray, Ilari Liusvaara, David Benjamin, Aaron Gable, and Richard Barnes for discussion and revision suggestions at IETF 125. The authors thank Tim Hollebeek for feedback on the KEM proof construction, and Michael Richardson for detailed comments during the Working Group adoption discussion, including comments that helped clarify the separation of proof-of-possession from identifier validation. Mike Ounsworth's subsequent review and guidance also helped focus the work on a standalone proof-of-possession mechanism.
-
-The authors further thank Greg T. Wallace and Seo Suchan for feedback on the later authorization-based design, and the ACME Working Group chairs and participants for their constructive discussion and review.
+The authors also thank John Gray, David Benjamin, Richard Barnes, Tim Hollebeek, Michael Richardson, Greg T.  Wallace, and Seo Suchan for review and revision suggestions, and the ACME Working Group chairs and participants for their discussion.
