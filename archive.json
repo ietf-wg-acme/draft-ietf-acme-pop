@@ -1,6 +1,6 @@
 {
   "magic": "E!vIA5L86J2I",
-  "timestamp": "2026-12-01T15:21:25.589627+00:00",
+  "timestamp": "2026-12-04T00:38:36.627957+00:00",
   "repo": "ietf-wg-acme/draft-ietf-acme-pop",
   "labels": [
     {
@@ -50,5 +50,34 @@
     }
   ],
   "issues": [],
-  "pulls": []
+  "pulls": [
+    {
+      "number": 1,
+      "id": "PR_kwDOV0kFR88AAAABT2XDsg",
+      "title": "Update ACME PoP draft to -02",
+      "url": "https://github.com/ietf-wg-acme/draft-ietf-acme-pop/pull/1",
+      "state": "MERGED",
+      "author": "PalosChen",
+      "authorAssociation": "CONTRIBUTOR",
+      "assignees": [],
+      "labels": [],
+      "body": "Based on ACME working group feedback, this revision replaces popKey and the empty pop identifier with a single spki identifier carrying the certificate public key. It also simplifies authorization matching, adds newOrderHash to the challenge response, and allows servers to finalize orders automatically.",
+      "createdAt": "2026-12-03T13:02:49Z",
+      "updatedAt": "2026-12-03T14:45:03Z",
+      "baseRepository": "ietf-wg-acme/draft-ietf-acme-pop",
+      "baseRefName": "main",
+      "baseRefOid": "8607482e932ab7f15ea01b36c2dfaea4f2787e0a",
+      "headRepository": "PalosChen/draft-ietf-acme-pop",
+      "headRefName": "main",
+      "headRefOid": "fb87d5005faf4e263f53968326daa4f22744d3be",
+      "closedAt": "2026-12-03T14:45:03Z",
+      "mergedAt": "2026-12-03T14:45:03Z",
+      "mergedBy": "Grace-practice",
+      "mergeCommit": {
+        "oid": "c87e72498644f54e65298314e403821990924fd5"
+      },
+      "comments": [],
+      "reviews": []
+    }
+  ]
 }
